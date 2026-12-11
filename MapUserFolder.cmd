@@ -32,11 +32,7 @@ rem NETLOGON or SYSVOL\...\scripts.
 rem ----------------------------------------------------------------------------
 
 rem Name or IP address of the file server hosting the shared user folders
-set "FILESERVER=YOUR-SERVER-NAME"
-
-rem Name of the SMB share on FILESERVER (e.g., if C:\UserFolders is shared as
-rem UserFolders, this becomes \\FILESERVER\UserFolders)
-set "SHARENAME=UserFolders"
+set "FILESERVER=CCH-SRV"
 
 rem Drive letter to assign to the mapped network folder (must include colon)
 set "DRIVELETTER=Z:"
@@ -48,16 +44,6 @@ set "LOGFILE=%TEMP%\MapUserFolder.log"
 rem Write a session header with date, time, domain, and username to the log
 echo ======================================================== >> "%LOGFILE%"
 echo %DATE% %TIME% - Starting logon drive map for %USERDOMAIN%\%USERNAME% >> "%LOGFILE%"
-
-rem ----------------------------------------------------------------------------
-rem SECTION 2: EXTRACT THE 4-DIGIT CURRENT YEAR FROM %DATE%
-rem Uses substring slicing on the built-in %DATE% environment variable.
-rem %DATE:~-4% extracts the last 4 characters (e.g., "Sun 11/29/2026" -> "2026").
-rem NOTE: If your system's regional format puts the year first (e.g.,
-rem "2026-11-29"), change %DATE:~-4% to %DATE:~0,4%.
-rem ----------------------------------------------------------------------------
-set "CURR_YEAR=%DATE:~-4%"
-echo Current Year: %CURR_YEAR% >> "%LOGFILE%"
 
 rem ----------------------------------------------------------------------------
 rem SECTION 3: RESOLVE THE OU PATH (%~1)
@@ -98,7 +84,7 @@ rem SECTION 5: BUILD TARGET UNC PATH AND MAP THE DRIVE
 rem Constructs the full UNC path and maps DRIVELETTER to it. If DRIVELETTER
 rem is already in use, disconnects it first so the logon mapping succeeds cleanly.
 rem ----------------------------------------------------------------------------
-set "TARGET_UNC=\\%FILESERVER%\%SHARENAME%\%CURR_YEAR%\%OU_PATH%\%DISPLAY_NAME%"
+set "TARGET_UNC=\\%FILESERVER%\%OU_PATH%\%DISPLAY_NAME%"
 echo Target Path: %TARGET_UNC% >> "%LOGFILE%"
 
 rem Check if the drive letter currently exists/is mapped
@@ -117,8 +103,10 @@ if %ERRORLEVEL% EQU 0 (
 ) else (
     echo ERROR: Failed to map %DRIVELETTER% to "%TARGET_UNC%" ^(Code %ERRORLEVEL%^). >> "%LOGFILE%"
     echo Check that the folder exists, the share is reachable, and permissions are set. >> "%LOGFILE%"
+    start %LOGFILE%
 )
 
 rem Restore environment variables and exit cleanly with code 0 so logon is not blocked
 endlocal
+
 exit /b 0
