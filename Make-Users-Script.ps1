@@ -5,7 +5,8 @@
     Uses the ActiveDirectory module to add users from CSV or automatic username
     generation, edit one user interactively or many users from CSV, list and
     export users, generate an add/edit CSV template, and switch the target
-    domain. Menus and record selection use numbered terminal prompts.
+    domain. Menus and record selection use numbered terminal prompts. CSV add
+    and edit actions finish with per-row outcome reports and status totals.
 
     Requires Windows PowerShell with the ActiveDirectory module and an elevated
     account authorized to manage the target domain.
@@ -106,7 +107,6 @@ function Select-TerminalChoice {
         [string[]]$DisplayProperties = @()
     )
 
-    Clear-Host
     if ($Items.Count -eq 0) {
         throw "Cannot select an item because '$Title' has no options."
     }
@@ -140,7 +140,6 @@ function Select-TerminalItems {
         [string[]]$DisplayProperties = @()
     )
     
-    Clear-Host
     if ($Items.Count -eq 0) {
         return @()
     }
@@ -549,6 +548,44 @@ function Import-UserCsvRows {
     }
 }
 
+function Add-CsvWorkflowReportEntry {
+    param(
+        [Parameter(Mandatory)][System.Collections.Generic.List[object]]$Report,
+        [Parameter(Mandatory)][int]$Row,
+        [Parameter(Mandatory)][string]$Username,
+        [Parameter(Mandatory)][string]$Status,
+        [Parameter(Mandatory)][string]$Details
+    )
+
+    [void]$Report.Add([PSCustomObject]@{
+        Row      = $Row
+        Username = $Username
+        Status   = $Status
+        Details  = $Details
+    })
+}
+
+function Show-CsvWorkflowReport {
+    param(
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)][object[]]$Report
+    )
+
+    Write-Host "`n--- $Title ---" -ForegroundColor Cyan
+    if ($Report.Count -eq 0) {
+        Write-Host 'No CSV rows were processed.' -ForegroundColor Yellow
+    }
+    else {
+        $Report | Format-Table Row, Username, Status, Details -AutoSize -Wrap | Out-Host
+        $summary = @($Report | Group-Object -Property Status | Sort-Object Name | ForEach-Object {
+            "$($_.Name): $($_.Count)"
+        })
+        Write-Host "Processed $($Report.Count) row(s) - $($summary -join ', ')." -ForegroundColor Cyan
+    }
+
+    Read-Host 'Press Enter to return to the menu' | Out-Null
+}
+
 function Invoke-ExportCsvTemplateWorkflow {
     Write-Host "`n--- Export CSV User Add/Edit Model ---" -ForegroundColor Cyan
     $defaultPath = Join-Path -Path (Get-Location).Path -ChildPath "newusers_template.csv"
@@ -639,18 +676,29 @@ function Invoke-CreateUsersWorkflow {
 
         $ouCache = @{}
         $ouCache[$ouName] = $ouObj
+        $report = New-Object 'System.Collections.Generic.List[object]'
+        $rowNumber = 0
         foreach ($row in $rows) {
+            $rowNumber++
             $fn = ([string]$row.FirstName).Trim()
             $ln = ([string]$row.LastName).Trim()
             $sam = ([string]$row.Username).Trim()
+            $reportUsername = if ([string]::IsNullOrWhiteSpace($sam)) { '(blank)' } else { $sam }
             $rowpwd = [string]$row.Password
             $rowLogonScript = ([string]$row.LogonScript).Trim()
             if ([string]::IsNullOrWhiteSpace($sam) -or [string]::IsNullOrWhiteSpace($rowpwd)) {
-                Write-Warning "Skipping a CSV row with an empty username or password."
+                $missingFields = @()
+                if ([string]::IsNullOrWhiteSpace($sam)) { $missingFields += 'Username' }
+                if ([string]::IsNullOrWhiteSpace($rowpwd)) { $missingFields += 'Password' }
+                $details = "Missing required field(s): $($missingFields -join ', ')."
+                Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $reportUsername -Status 'Skipped' -Details $details
+                Write-Warning "Skipping CSV row $rowNumber: $details"
                 continue
             }
             if (-not (Test-LogonScriptName -ScriptName $rowLogonScript)) {
-                Write-Warning "Skipping user '$sam' because logon script '$rowLogonScript' must end with .bat or .cmd."
+                $details = "Logon script '$rowLogonScript' must end with .bat or .cmd."
+                Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $sam -Status 'Skipped' -Details $details
+                Write-Warning "Skipping user '$sam': $details"
                 continue
             }
 
@@ -660,11 +708,14 @@ function Invoke-CreateUsersWorkflow {
                 $rowOu = Get-CachedTargetOU -OuName $targetOuName -DomainCtx $DomainCtx -Cache $ouCache
             }
             catch {
-                Write-Warning "Skipping user '$sam' because OU '$targetOuName' could not be resolved: $($_.Exception.Message)"
+                $details = "OU '$targetOuName' could not be resolved: $($_.Exception.Message)"
+                Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $sam -Status 'Skipped' -Details $details
+                Write-Warning "Skipping user '$sam': $details"
                 continue
             }
 
             if (Get-ADUser -Identity $sam -Server $DomainCtx.Server -ErrorAction SilentlyContinue) {
+                Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $sam -Status 'Skipped' -Details 'Account already exists.'
                 Write-Warning "User '$sam' already exists. Skipping."
                 continue
             }
@@ -679,18 +730,25 @@ function Invoke-CreateUsersWorkflow {
                 New-UserAccount -Username $sam -DisplayName $display -FirstName $fn -LastName $ln -Password $securePwd -TargetOuDN $rowOu.DistinguishedName -DomainCtx $DomainCtx
             }
             catch {
-                Invoke-Pause-OnError -Message "Failed to add user '$sam': $($_.Exception.Message)"
+                $failureMessage = $_.Exception.Message
+                Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $sam -Status 'Failed' -Details "Account creation failed: $failureMessage"
+                Invoke-Pause-OnError -Message "Failed to add user '$sam': $failureMessage"
                 continue
             }
 
             try {
                 Invoke-Apply-UserOptions -Identity $sam -Server $DomainCtx.Server -LogonScript $rowLogonScript -ChangePasswordAtNextLogon $mustChange -PasswordNeverExpires $neverExpires
+                Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $sam -Status 'Created' -Details 'Account created and options applied.'
                 Write-Host "Created user '$sam' ($display)." -ForegroundColor Green
             }
             catch {
-                Invoke-Pause-OnError -Message "User '$sam' was created, but applying account options failed: $($_.Exception.Message)"
+                $failureMessage = $_.Exception.Message
+                Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $sam -Status 'Partial' -Details "Account created, but applying account options failed: $failureMessage"
+                Invoke-Pause-OnError -Message "User '$sam' was created, but applying account options failed: $failureMessage"
             }
         }
+
+        Show-CsvWorkflowReport -Title 'Add Users from CSV Report' -Report $report.ToArray()
     }
     else {
         $logonScript = Get-LogonScriptChoice
@@ -839,10 +897,15 @@ function Invoke-EditUsersFromCsvWorkflow {
         return
     }
     $ouCache = @{}
+    $report = New-Object 'System.Collections.Generic.List[object]'
+    $rowNumber = 0
     foreach ($row in $rows) {
+        $rowNumber++
         $username = ([string]$row.Username).Trim()
+        $reportUsername = if ([string]::IsNullOrWhiteSpace($username)) { '(blank)' } else { $username }
         if ([string]::IsNullOrWhiteSpace($username)) {
-            Write-Warning "Skipping a CSV row with an empty Username."
+            Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $reportUsername -Status 'Skipped' -Details 'Username is blank.'
+            Write-Warning "Skipping CSV row ${rowNumber}: Username is blank."
             continue
         }
 
@@ -850,7 +913,9 @@ function Invoke-EditUsersFromCsvWorkflow {
             $user = Get-ADUser -Identity $username -Server $DomainCtx.Server -Properties ScriptPath -ErrorAction Stop
         }
         catch {
-            Write-Warning "Skipping '$username' because the account could not be found or read: $($_.Exception.Message)"
+            $details = "Account could not be found or read: $($_.Exception.Message)"
+            Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $username -Status 'Skipped' -Details $details
+            Write-Warning "Skipping '$username': $details"
             continue
         }
 
@@ -862,11 +927,14 @@ function Invoke-EditUsersFromCsvWorkflow {
         $changeOu = -not [string]::IsNullOrWhiteSpace($targetOuName)
 
         if (-not ($changePassword -or $changeLogonScript -or $changeOu)) {
+            Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $username -Status 'Skipped' -Details 'Row contains no changes.'
             Write-Warning "Skipping '$username' because the row contains no changes."
             continue
         }
         if ($changeLogonScript -and -not (Test-LogonScriptName -ScriptName $newLogonScript -AllowClear)) {
-            Write-Warning "Skipping '$username' because logon script '$newLogonScript' must end with .bat or .cmd, or be CLEAR."
+            $details = "Logon script '$newLogonScript' must end with .bat or .cmd, or be CLEAR."
+            Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $username -Status 'Skipped' -Details $details
+            Write-Warning "Skipping '$username': $details"
             continue
         }
 
@@ -876,7 +944,9 @@ function Invoke-EditUsersFromCsvWorkflow {
                 $targetOu = Get-CachedTargetOU -OuName $targetOuName -DomainCtx $DomainCtx -Cache $ouCache
             }
             catch {
-                Write-Warning "Skipping '$username' because OU '$targetOuName' could not be resolved: $($_.Exception.Message)"
+                $details = "OU '$targetOuName' could not be resolved: $($_.Exception.Message)"
+                Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $username -Status 'Skipped' -Details $details
+                Write-Warning "Skipping '$username': $details"
                 continue
             }
         }
@@ -895,12 +965,17 @@ function Invoke-EditUsersFromCsvWorkflow {
                 }
             }
             Set-UserAccountChanges -Identity $username -Server $DomainCtx.Server -Attributes $userAttributes -Password $newPassword
+            Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $username -Status 'Updated' -Details 'Account updated successfully.'
             Write-Host "Updated user '$username'." -ForegroundColor Green
         }
         catch {
-            Write-Warning "Failed to fully update '$username'; earlier changes in this row may already have been applied: $($_.Exception.Message)"
+            $failureMessage = $_.Exception.Message
+            Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $username -Status 'Partial' -Details "Update failed; earlier changes may already have been applied: $failureMessage"
+            Write-Warning "Failed to fully update '$username'; earlier changes in this row may already have been applied: $failureMessage"
         }
     }
+
+    Show-CsvWorkflowReport -Title 'Edit Users from CSV Report' -Report $report.ToArray()
 }
 
 function Invoke-EditUserWorkflow {

@@ -59,7 +59,10 @@ jlee,ReplaceWithAUniquePassword,,"OU=Sales,DC=example,DC=com",Jamie,Lee
 
 Rows with missing usernames or passwords, invalid logon scripts, unresolved OUs,
 or usernames that already exist are skipped with a warning. The workflow asks
-whether the new accounts must change their password at next logon.
+whether the new accounts must change their password at next logon. After the
+CSV action, a terminal report lists each row's outcome and details, then shows
+counts for created, partial, failed, and skipped rows. Press Enter to return to
+the menu.
 
 #### Automatic username generation
 
@@ -91,6 +94,10 @@ The optional `Password`, `LogonScript`, and `OU` fields change only when nonblan
 - Rows without a username or any change are skipped. Errors are reported per
   row; earlier changes in a row may already have taken effect if a later
   operation fails.
+
+After the CSV action, a terminal report lists each row's outcome and details,
+then shows counts for updated, partial, and skipped rows. Press Enter to return
+to the menu.
 
 The CSV from **List and Export Existing Users** is a useful starting point for
 edits. It includes a blank `Password` column because Active Directory does not
