@@ -692,7 +692,7 @@ function Invoke-CreateUsersWorkflow {
                 if ([string]::IsNullOrWhiteSpace($rowpwd)) { $missingFields += 'Password' }
                 $details = "Missing required field(s): $($missingFields -join ', ')."
                 Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $reportUsername -Status 'Skipped' -Details $details
-                Write-Warning "Skipping CSV row $rowNumber: $details"
+                Write-Warning "Skipping CSV row $rowNumber : $details"
                 continue
             }
             if (-not (Test-LogonScriptName -ScriptName $rowLogonScript)) {
