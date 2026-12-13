@@ -176,7 +176,23 @@ function Select-TerminalItems {
     }
 }
 
-# Detect a domain when possible; cancelling the selector keeps the current target.
+function Read-ValidatedYesNo {
+    param([Parameter(Mandatory)][string]$Prompt)
+
+    while ($true) {
+        $answer = (Read-Host "$Prompt [Y/N]").Trim()
+        if ($answer -match '^(Y|YES)$') {
+            return $true
+        }
+        if ($answer -match '^(N|NO)$') {
+            return $false
+        }
+
+        Write-Warning 'Enter Y/Yes or N/No.'
+    }
+}
+
+# Detect a domain when possible; a negative confirmation requests manual entry.
 function Get-TargetDomainContext {
     param([object]$CurrentContext)
 
@@ -195,15 +211,8 @@ function Get-TargetDomainContext {
     }
 
     if ($detectedContext) {
-        $useDetectedOption = "Use detected domain ($($detectedContext.DnsRoot))"
-        $domainOptions = @($useDetectedOption, 'Enter a different domain')
-        $domainChoice = Select-TerminalChoice -Title 'Select the target domain' -Items $domainOptions
-
-        if ($null -eq $domainChoice) {
-            if ($CurrentContext) { return $CurrentContext }
-            return $detectedContext
-        }
-        if ($domainChoice -eq $useDetectedOption) {
+        $useDetectedDomain = Read-ValidatedYesNo -Prompt "Use detected domain '$($detectedContext.DnsRoot)'"
+        if ($useDetectedDomain) {
             return $detectedContext
         }
     }
@@ -1017,6 +1026,7 @@ function Invoke-ManageUsersWorkflow {
 $domainCtx = Get-TargetDomainContext
 
 while ($true) {
+    Clear-Host
     Write-Host "`n==========================================" -ForegroundColor Cyan
     Write-Host " AD DS User Management ($($domainCtx.DnsRoot))" -ForegroundColor Cyan
     Write-Host "==========================================" -ForegroundColor Cyan
@@ -1028,7 +1038,7 @@ while ($true) {
         'Exit'
     )
 
-    if ($null -eq $choice -or $choice -eq 'Exit') {
+    if ($choice -eq 'Exit') {
         Write-Host "Exiting."
         break
     }

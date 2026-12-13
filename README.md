@@ -21,15 +21,17 @@ reachable with the required share and NTFS permissions.
 ## Active Directory user manager
 
 At startup, the PowerShell script detects the local computer's domain and
-shows a numbered menu to use it or enter another domain. If detection fails,
-enter the domain name and extension at the prompts. Pressing Enter or selecting
-0 at the initial menu uses the detected domain. **Switch Target Domain** repeats
-this process; cancelling during a switch keeps the current target domain.
+asks whether to use it with a `Y/N` prompt. Enter `Y`/`Yes` to use the detected
+domain or `N`/`No` to enter another domain; other responses are rejected and
+prompted again. If detection fails, enter the domain name and extension at the
+prompts. **Switch Target Domain** repeats this process.
 
 The main menu and action menus are numbered terminal lists. Enter a menu number
-to select it; enter 0 or press Enter to cancel. Cancelling the main menu exits
-the script, while cancelling a submenu returns to the main menu. Text values
-such as paths, names, passwords, and search terms remain regular prompts.
+to select it; enter 0 or press Enter to cancel. Cancelling the main menu
+redisplays it; the script exits only when **Exit** is chosen. Cancelling a
+submenu returns to the main menu. Text values such as paths, names, passwords,
+and search terms remain regular prompts. The terminal is cleared before each
+main-menu display.
 
 ### Add users
 
