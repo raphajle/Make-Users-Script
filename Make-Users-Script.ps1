@@ -117,14 +117,14 @@ function Select-TerminalChoice {
     }
 
     while ($true) {
-        $answer = (Read-Host 'Enter an option number (0 or Enter to cancel)').Trim()
+        $answer = (Read-Host "Enter an option number from 1 to $($Items.Count) : ").Trim()
         if ([string]::IsNullOrWhiteSpace($answer) -or $answer -eq '0') {
             return $null
         }
 
         [int]$selection = 0
         if (-not [int]::TryParse($answer, [ref]$selection) -or $selection -lt 1 -or $selection -gt $Items.Count) {
-            Write-Warning "Enter a number from 1 to $($Items.Count), or 0 to cancel."
+            Write-Warning "Enter a number from 1 to $($Items.Count) : "
             continue
         }
 
