@@ -106,6 +106,7 @@ function Select-TerminalChoice {
         [string[]]$DisplayProperties = @()
     )
 
+    Clear-Host
     if ($Items.Count -eq 0) {
         throw "Cannot select an item because '$Title' has no options."
     }
@@ -117,14 +118,14 @@ function Select-TerminalChoice {
     }
 
     while ($true) {
-        $answer = (Read-Host "Enter an option number from 1 to $($Items.Count) : ").Trim()
+        $answer = (Read-Host "Enter an option number from 1 to $($Items.Count)").Trim()
         if ([string]::IsNullOrWhiteSpace($answer) -or $answer -eq '0') {
             return $null
         }
 
         [int]$selection = 0
         if (-not [int]::TryParse($answer, [ref]$selection) -or $selection -lt 1 -or $selection -gt $Items.Count) {
-            Write-Warning "Enter a number from 1 to $($Items.Count) : "
+            Write-Warning "Enter a number from 1 to $($Items.Count)"
             continue
         }
 
@@ -138,7 +139,8 @@ function Select-TerminalItems {
         [Parameter(Mandatory)][object[]]$Items,
         [string[]]$DisplayProperties = @()
     )
-
+    
+    Clear-Host
     if ($Items.Count -eq 0) {
         return @()
     }
@@ -179,6 +181,7 @@ function Select-TerminalItems {
 function Read-ValidatedYesNo {
     param([Parameter(Mandatory)][string]$Prompt)
 
+    Clear-Host
     while ($true) {
         $answer = (Read-Host "$Prompt [Y/N]").Trim()
         if ($answer -match '^(Y|YES)$') {
