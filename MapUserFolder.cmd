@@ -2,41 +2,76 @@
 rem ============================================================================
 rem Script Name  : MapUserFolder.cmd
 rem Purpose      : Pure DOS/CMD logon script (no PowerShell, no WMIC, no net user)
-rem                that maps a network drive to a user's folder structured as:
-rem                \\<FILESERVER>\<SHARENAME>\<CURR_YEAR>\<OU_PATH>\<DISPLAY_NAME>
+rem                that maps a drive to a path on a file server:
+rem                \\<SERVER_NAME>\<SERVER_PATH>
 rem
-rem Arguments    : %~1 - Optional OU path (e.g., "Campus\Students" or "Sales").
-rem                     Forward slashes (/) are automatically converted to (\).
-rem                     If omitted or empty, defaults to "Users".
-rem                %~2 - Optional Display Name (e.g., "Jean Baptiste").
-rem                     If omitted or empty, defaults directly to %USERNAME%.
+rem Arguments    : %~1 - Optional server name or IP address; defaults to CCH-SRV.
+rem                %~2 - Required path on the server, including the share name
+rem                     (e.g., "UserFolders\Campus\Students"). Forward slashes
+rem                     are converted to backslashes. If omitted, the script
+rem                     exits with code 1.
+rem                %~3 - Optional drive letter to map (e.g., "Y:"); defaults
+rem                     to "Z:".
+rem                Help : Use help, -h, --help, or /? as the first argument.
 rem
-rem Example AD scriptPath values:
-rem   MapUserFolder.cmd "Campus\Students" "Jean Baptiste"
-rem   MapUserFolder.cmd "Sales"
-rem   MapUserFolder.cmd "" "Marie Pierre"
-rem   MapUserFolder.cmd
+rem Examples:
+rem   MapUserFolder.cmd "CCH-SRV" "UserFolders\Campus\Students" "Y:"
+rem   MapUserFolder.cmd "CCH-SRV" "UserFolders\%USERNAME%"
+rem   MapUserFolder.cmd "" "UserFolders\Sales"
 rem
 rem Note         : Windows maps drives over SMB/UNC rather than from a local
 rem                C:\ path on a client PC. Ensure the target folder on the
-rem                server is shared and has proper NTFS/Share permissions.
+rem                server is shared and has proper NTFS and share permissions.
 rem ============================================================================
+
+if /i "%~1"=="help" goto :HELP
+if /i "%~1"=="-h" goto :HELP
+if /i "%~1"=="--help" goto :HELP
+if "%~1"=="/?" goto :HELP
+
+if "%~1"=="debug" goto :DEBUG
+if "%~1"=="-d" goto :DEBUG
+if "%~1"=="--debug" goto :DEBUG
+if "%~1"=="/d" goto :DEBUG
+
 
 rem Enable command extensions for enhanced FOR, IF, and string manipulation
 setlocal EnableExtensions
 
 rem ----------------------------------------------------------------------------
-rem SECTION 1: CONFIGURATION
-rem Update these values to match your environment before placing the script in
-rem NETLOGON or SYSVOL\...\scripts.
+rem SECTION 1: RESOLVE THE SERVER NAME
+rem The first argument overrides the default server name.
 rem ----------------------------------------------------------------------------
 
 rem Name or IP address of the file server hosting the shared user folders
-set "FILESERVER=CCH-SRV"
+set "FILESERVER=%~1"
+if not defined FILESERVER (
+    set "FILESERVER=CCH-SRV"
+)
 
+rem ----------------------------------------------------------------------------
+rem SECTION 2: RESOLVE THE REQUIRED SERVER PATH (%~2)
+rem This path is relative to the server and must include the share name.
+rem ----------------------------------------------------------------------------
+
+set "OU_PATH=%~2"
+if not defined OU_PATH (
+    echo "No server path supplied." >> "%LOGFILE%"
+    exit /b 1
+)
+
+rem ----------------------------------------------------------------------------
+rem SECTION 3: RESOLVE THE DRIVE LETTER (%~3)
+rem ----------------------------------------------------------------------------
 rem Drive letter to assign to the mapped network folder (must include colon)
-set "DRIVELETTER=Z:"
+set "DRIVELETTER=%~3"
+if not defined DRIVELETTER (
+    set "DRIVELETTER=Z:"
+)
 
+rem ----------------------------------------------------------------------------
+rem SECTION 4: SET UP THE CLIENT-SIDE LOG
+rem ----------------------------------------------------------------------------
 rem Path to the per-user log file written locally on the client workstation
 rem in the current user's temporary directory (%TEMP%)
 set "LOGFILE=%TEMP%\MapUserFolder.log"
@@ -45,46 +80,17 @@ rem Write a session header with date, time, domain, and username to the log
 echo ======================================================== >> "%LOGFILE%"
 echo %DATE% %TIME% - Starting logon drive map for %USERDOMAIN%\%USERNAME% >> "%LOGFILE%"
 
-rem ----------------------------------------------------------------------------
-rem SECTION 3: RESOLVE THE OU PATH (%~1)
-rem Uses the first command-line argument passed in AD's scriptPath attribute.
-rem Defaults to "Users" if no argument was supplied.
-rem ----------------------------------------------------------------------------
-
-rem %~1 retrieves argument 1 and strips surrounding double quotes if present
-set "OU_PATH=%~1"
-
-if defined OU_PATH (
-    rem Normalize any forward slashes to Windows backslashes for UNC paths
-    set "OU_PATH=%OU_PATH:/=\%"
-) else (
-    rem Default OU subfolder name when no OU argument is passed
-    set "OU_PATH=Users"
-)
-
-rem ----------------------------------------------------------------------------
-rem SECTION 4: RESOLVE THE DISPLAY NAME (%~2)
-rem Uses the second command-line argument passed in AD's scriptPath attribute.
-rem Defaults directly to %USERNAME% if no display name argument was supplied.
-rem ----------------------------------------------------------------------------
-
-rem %~2 retrieves argument 2 and strips surrounding double quotes if present
-set "DISPLAY_NAME=%~2"
-
-if not defined DISPLAY_NAME (
-    set "DISPLAY_NAME=%USERNAME%"
-)
-
-rem Trim any leading spaces from DISPLAY_NAME and OU_PATH before building path
-for /f "tokens=* delims= " %%S in ("%DISPLAY_NAME%") do set "DISPLAY_NAME=%%S"
+rem Trim leading spaces from the server name and server path before building the UNC path
+for /f "tokens=* delims= " %%S in ("%FILESERVER%") do set "FILESERVER=%%S"
 for /f "tokens=* delims= " %%S in ("%OU_PATH%") do set "OU_PATH=%%S"
 
 rem ----------------------------------------------------------------------------
-rem SECTION 5: BUILD TARGET UNC PATH AND MAP THE DRIVE
-rem Constructs the full UNC path and maps DRIVELETTER to it. If DRIVELETTER
-rem is already in use, disconnects it first so the logon mapping succeeds cleanly.
+rem SECTION 5: BUILD THE UNC PATH AND MAP THE DRIVE
+rem If the drive letter is already in use, disconnect it before mapping.
 rem ----------------------------------------------------------------------------
-set "TARGET_UNC=\\%FILESERVER%\%OU_PATH%\%DISPLAY_NAME%"
+set "TARGET_UNC=\\%FILESERVER%\%OU_PATH%"
+rem Normalize any forward slashes to Windows backslashes for UNC paths
+set "TARGET_UNC=%TARGET_UNC:/=\%"
 echo Target Path: %TARGET_UNC% >> "%LOGFILE%"
 
 rem Check if the drive letter currently exists/is mapped
@@ -103,10 +109,32 @@ if %ERRORLEVEL% EQU 0 (
 ) else (
     echo ERROR: Failed to map %DRIVELETTER% to "%TARGET_UNC%" ^(Code %ERRORLEVEL%^). >> "%LOGFILE%"
     echo Check that the folder exists, the share is reachable, and permissions are set. >> "%LOGFILE%"
-    start %LOGFILE%
 )
 
-rem Restore environment variables and exit cleanly with code 0 so logon is not blocked
+rem After a mapping attempt, return code 0 so a mapping failure does not block logon.
+rem (A missing required path exits earlier with code 1.)
 endlocal
+exit /b 0
 
+:HELP
+echo Usage: %~nx0 [SERVER_NAME] SERVER_PATH [DRIVE_LETTER]
+echo.
+echo Map a shared folder on a file server to a drive letter.
+echo.
+echo Arguments:
+echo   SERVER_NAME   Optional server name or IP address (default: CCH-SRV).
+echo   SERVER_PATH   Required path relative to the server, including the share.
+echo   DRIVE_LETTER  Optional drive letter to map (default: Z:).
+echo.
+echo Help flags: help, -h, --help, /?
+echo.
+echo Examples:
+echo   %~nx0 CCH-SRV UserFolders\Campus\Students Y:
+echo   %~nx0 CCH-SRV UserFolders\%%USERNAME%%
+echo   %~nx0 "" UserFolders\Sales
+exit /b 0
+
+
+:DEBUG
+start "%TEMP%\MapUserFolder.log"
 exit /b 0
