@@ -220,7 +220,7 @@ function Set-UserAccountChanges {
         [Parameter(Mandatory)][string]$Identity,
         [Parameter(Mandatory)][string]$Server,
         [hashtable]$Attributes = @{},
-        [string]$Password
+        [string]$PlainPWD
     )
 
     if ($Attributes.Count -gt 0) {
@@ -231,8 +231,8 @@ function Set-UserAccountChanges {
         Set-ADUser @setParams
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($Password)) {
-        $securePassword = ConvertTo-SecureString $Password -AsPlainText -Force
+    if (-not [string]::IsNullOrWhiteSpace($PlainPWD)) {
+        $securePassword = ConvertTo-SecureString $PlainPWD -AsPlainText -Force
         Set-ADAccountPassword -Identity $Identity -Server $Server -NewPassword $securePassword -Reset
     }
 }
