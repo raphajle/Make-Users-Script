@@ -13,11 +13,15 @@ rem                     exits with code 1.
 rem                %~3 - Optional drive letter to map (e.g., "Y:"); defaults
 rem                     to "Z:".
 rem                Help : Use help, -h, --help, or /? as the first argument.
+rem                Debug: Use debug, -d, --debug, or /d as the first argument
+rem                     to open the client log in the default application.
 rem
 rem Examples:
 rem   MapUserFolder.cmd "CCH-SRV" "UserFolders\Campus\Students" "Y:"
 rem   MapUserFolder.cmd "CCH-SRV" "UserFolders\%USERNAME%"
 rem   MapUserFolder.cmd "" "UserFolders\Sales"
+rem   MapUserFolder.cmd --help
+rem   MapUserFolder.cmd --debug
 rem
 rem Note         : Windows maps drives over SMB/UNC rather than from a local
 rem                C:\ path on a client PC. Ensure the target folder on the
@@ -127,6 +131,8 @@ echo   SERVER_PATH   Required path relative to the server, including the share.
 echo   DRIVE_LETTER  Optional drive letter to map (default: Z:).
 echo.
 echo Help flags: help, -h, --help, /?
+echo Debug flags: debug, -d, --debug, /d
+echo Debug opens the client log in the default application.
 echo.
 echo Examples:
 echo   %~nx0 CCH-SRV UserFolders\Campus\Students Y:
@@ -136,5 +142,5 @@ exit /b 0
 
 
 :DEBUG
-start "%TEMP%\MapUserFolder.log"
+start "" "%TEMP%\MapUserFolder.log"
 exit /b 0

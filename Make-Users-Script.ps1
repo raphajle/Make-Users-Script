@@ -1,12 +1,26 @@
 <#
 .SYNOPSIS
-    Interactive AD DS User Manager: Create (auto or CSV), List, Edit, and export CSV templates.
+    Interactive Active Directory user manager for CSV and manual user workflows.
 .DESCRIPTION
-    Replaces legacy dsadd/dsmod/dsquery batch workflows with native ActiveDirectory
-    cmdlets, safer error handling, OU auto-creation, netlogon helper, CSV template
-    generation, and tools to list and edit existing users. CSV imports can route
-    each user to an OU using an optional OU column; blank values use the selected
-    default OU. Automatically generated users are created in the selected OU.
+    Uses the ActiveDirectory module to add users from CSV or automatic username
+    generation, edit one user interactively or many users from CSV, list and export
+    users, generate an add/edit CSV template, and switch the target domain.
+
+    Add CSV columns: Username and Password are required. LogonScript and OU are
+    optional; FirstName and LastName are optional. LogonScript accepts .bat/.cmd.
+    Edit CSV columns: Username identifies the existing account; Password,
+    LogonScript, and OU are optional. Blank values keep current settings and
+    LogonScript=CLEAR removes the current logon script. CSV edits do not rename
+    usernames.
+
+    OU values can be a simple OU name, a relative OU path using slash or
+    backslash separators, or an OU distinguished name. Missing simple OU names
+    are created directly under the domain; missing paths and distinguished names
+    are not created.
+
+    CSV passwords are plain text. Protect import files and remove them when no
+    longer needed. Existing-user exports include a blank Password column because
+    Active Directory does not expose users' passwords.
 #>
 
 [CmdletBinding()]
@@ -95,8 +109,22 @@ function Get-TargetOUByName {
         return Get-ADOrganizationalUnit -Identity $OuName -Server $Server -ErrorAction SilentlyContinue
     }
 
-    $ouMatches = @(Get-ADOrganizationalUnit -Filter * -SearchBase $DomainDN -Server $Server |
-        Where-Object { $_.Name -eq $OuName })
+    $normalizedOuPath = $OuName.Replace('\', '/').Trim('/')
+    $ouMatches = @(Get-ADOrganizationalUnit -Filter * -SearchBase $DomainDN -Server $Server -Properties CanonicalName |
+        Where-Object {
+            if ($normalizedOuPath.Contains('/')) {
+                $canonicalParts = ([string]$_.CanonicalName -split '/')
+                if ($canonicalParts.Count -gt 1) {
+                    ($canonicalParts[1..($canonicalParts.Count - 1)] -join '/') -eq $normalizedOuPath
+                }
+                else {
+                    $false
+                }
+            }
+            else {
+                $_.Name -eq $normalizedOuPath
+            }
+        })
     if ($ouMatches.Count -gt 1) {
         throw "Multiple OUs named '$OuName' were found. Specify the OU's distinguished name."
     }
@@ -121,11 +149,46 @@ function Invoke-Ensure-TargetOU {
         return $ouObj
     }
 
+    if ($OuName -match '^OU=' -or $OuName.Replace('\', '/').Contains('/')) {
+        throw "OU '$OuName' was not found. Only a simple OU name can be created automatically."
+    }
+
     $directDN = "OU=$OuName,$DomainDN"
     Write-Host "OU '$OuName' not found. Creating '$directDN'..." -ForegroundColor Yellow
     $ouObj = New-ADOrganizationalUnit -Name $OuName -Path $DomainDN -Server $Server -PassThru
     Write-Host "Created OU: $($ouObj.DistinguishedName)" -ForegroundColor Green
     return $ouObj
+}
+
+# Reuse OU lookups during a CSV batch and resolve/create each destination once.
+function Get-CachedTargetOU {
+    param(
+        [Parameter(Mandatory)][string]$OuName,
+        [Parameter(Mandatory)]$DomainCtx,
+        [Parameter(Mandatory)][hashtable]$Cache
+    )
+
+    if (-not $Cache.ContainsKey($OuName)) {
+        $Cache[$OuName] = Invoke-Ensure-TargetOU -OuName $OuName -DomainDN $DomainCtx.DistinguishedName -Server $DomainCtx.Server
+    }
+
+    return $Cache[$OuName]
+}
+
+function Test-LogonScriptName {
+    param(
+        [string]$ScriptName,
+        [switch]$AllowClear
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ScriptName)) {
+        return $true
+    }
+    if ($AllowClear -and $ScriptName -ieq 'CLEAR') {
+        return $true
+    }
+
+    return $ScriptName -match '\.(bat|cmd)$'
 }
 
 function Get-LogonScriptChoice {
@@ -145,10 +208,32 @@ function Get-LogonScriptChoice {
         if ([string]::IsNullOrWhiteSpace($scriptName)) {
             return $null
         }
-        if ($scriptName -match '\.(bat|cmd)$') {
+        if (Test-LogonScriptName -ScriptName $scriptName) {
             return $scriptName
         }
         Invoke-Pause-OnError -Message "Logon script must end with .bat or .cmd (or be left blank)."
+    }
+}
+
+function Set-UserAccountChanges {
+    param(
+        [Parameter(Mandatory)][string]$Identity,
+        [Parameter(Mandatory)][string]$Server,
+        [hashtable]$Attributes = @{},
+        [string]$Password
+    )
+
+    if ($Attributes.Count -gt 0) {
+        $setParams = @{ Identity = $Identity; Server = $Server }
+        foreach ($attribute in $Attributes.Keys) {
+            $setParams[$attribute] = $Attributes[$attribute]
+        }
+        Set-ADUser @setParams
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($Password)) {
+        $securePassword = ConvertTo-SecureString $Password -AsPlainText -Force
+        Set-ADAccountPassword -Identity $Identity -Server $Server -NewPassword $securePassword -Reset
     }
 }
 
@@ -161,18 +246,112 @@ function Invoke-Apply-UserOptions {
         [bool]$PasswordNeverExpires
     )
 
-    $splat = @{ Identity = $Identity; Server = $Server }
-    if (-not [string]::IsNullOrWhiteSpace($LogonScript)) {
-        $splat['ScriptPath'] = $LogonScript
+    $attributes = @{
+        ChangePasswordAtLogon = $ChangePasswordAtNextLogon
+        PasswordNeverExpires  = $PasswordNeverExpires
     }
-    $splat['ChangePasswordAtLogon'] = $ChangePasswordAtNextLogon
-    $splat['PasswordNeverExpires']    = $PasswordNeverExpires
+    if (-not [string]::IsNullOrWhiteSpace($LogonScript)) {
+        $attributes['ScriptPath'] = $LogonScript
+    }
 
-    Set-ADUser @splat
+    Set-UserAccountChanges -Identity $Identity -Server $Server -Attributes $attributes
+}
+
+function New-UserAccount {
+    param(
+        [Parameter(Mandatory)][string]$Username,
+        [Parameter(Mandatory)][string]$DisplayName,
+        [Parameter(Mandatory)][System.Security.SecureString]$Password,
+        [Parameter(Mandatory)][string]$TargetOuDN,
+        [Parameter(Mandatory)]$DomainCtx,
+        [string]$FirstName,
+        [string]$LastName
+    )
+
+    $newUserParams = @{
+        Name              = $Username
+        DisplayName       = $DisplayName
+        SamAccountName    = $Username
+        UserPrincipalName = "$Username@$($DomainCtx.DnsRoot)"
+        Path              = $TargetOuDN
+        Server            = $DomainCtx.Server
+        AccountPassword   = $Password
+        Enabled           = $true
+    }
+    if (-not [string]::IsNullOrWhiteSpace($FirstName)) { $newUserParams['GivenName'] = $FirstName }
+    if (-not [string]::IsNullOrWhiteSpace($LastName)) { $newUserParams['Surname'] = $LastName }
+
+    New-ADUser @newUserParams | Out-Null
+}
+
+# Normalize current and legacy CSV headers to the same fields for both workflows.
+function Import-UserCsvRows {
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "CSV file not found: $Path"
+    }
+
+    $rawLines = @(Get-Content -LiteralPath $Path | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($rawLines.Count -eq 0) {
+        throw "CSV file is empty: $Path"
+    }
+
+    $sample = $rawLines[0] | ConvertFrom-Csv -Header 'Column1','Column2','Column3','Column4','Column5','Column6'
+    $headerNames = @($sample.PSObject.Properties | ForEach-Object {
+        ([string]$_.Value -replace '[^a-zA-Z0-9]', '').ToLowerInvariant()
+    })
+    $knownHeaders = @('username', 'samaccountname', 'firstname', 'lastname', 'password', 'logonscript', 'scriptpath', 'ou')
+    $headerMatches = @($headerNames | Where-Object { $_ -in $knownHeaders })
+
+    if ($headerMatches.Count -ge 2) {
+        $rows = @(Import-Csv -LiteralPath $Path)
+    }
+    else {
+        $rows = @(Import-Csv -LiteralPath $Path -Header 'FirstName','LastName','SamAccountName','Password','OU')
+    }
+    if ($rows.Count -eq 0) {
+        throw "CSV file contains no user rows: $Path"
+    }
+
+    foreach ($row in $rows) {
+        $values = [ordered]@{
+            Username    = ''
+            Password    = ''
+            LogonScript = ''
+            OU          = ''
+            FirstName   = ''
+            LastName    = ''
+        }
+        $seenColumns = @{}
+
+        foreach ($property in $row.PSObject.Properties) {
+            $normalizedName = ([string]$property.Name -replace '[^a-zA-Z0-9]', '').ToLowerInvariant()
+            $targetName = switch ($normalizedName) {
+                { $_ -in @('username', 'samaccountname') } { 'Username'; break }
+                'password' { 'Password'; break }
+                { $_ -in @('logonscript', 'scriptpath') } { 'LogonScript'; break }
+                { $_ -in @('ou', 'organizationalunit') } { 'OU'; break }
+                'firstname' { 'FirstName'; break }
+                'lastname' { 'LastName'; break }
+                default { $null }
+            }
+
+            if ($targetName) {
+                if ($seenColumns.ContainsKey($targetName)) {
+                    throw "CSV contains more than one column for '$targetName'."
+                }
+                $seenColumns[$targetName] = $true
+                $values[$targetName] = [string]$property.Value
+            }
+        }
+
+        [PSCustomObject]$values
+    }
 }
 
 function Invoke-ExportCsvTemplateWorkflow {
-    Write-Host "`n--- Export CSV User Import Model ---" -ForegroundColor Cyan
+    Write-Host "`n--- Export CSV User Add/Edit Model ---" -ForegroundColor Cyan
     $defaultPath = Join-Path -Path (Get-Location).Path -ChildPath "newusers_template.csv"
     $outPathInput = (Read-Host "Enter output CSV file path [default: $defaultPath]").Trim('"').Trim()
     $outPath = if ([string]::IsNullOrWhiteSpace($outPathInput)) { $defaultPath } else { $outPathInput }
@@ -187,26 +366,28 @@ function Invoke-ExportCsvTemplateWorkflow {
     }
 
     $templateRows = @(
-        [PSCustomObject]@{
-            FirstName      = 'Jean'
-            LastName       = 'Baptiste'
-            SamAccountName = 'jbaptiste'
-            Password       = ''
-            OU             = 'Students'
+        [PSCustomObject][ordered]@{
+            Username    = 'jbaptiste'
+            Password    = ''
+            LogonScript = ''
+            OU          = 'Students'
+            FirstName   = 'Jean'
+            LastName    = 'Baptiste'
         },
-        [PSCustomObject]@{
-            FirstName      = 'Marie'
-            LastName       = 'Pierre'
-            SamAccountName = 'mpierre'
-            Password       = ''
-            OU             = 'Sales'
+        [PSCustomObject][ordered]@{
+            Username    = 'mpierre'
+            Password    = ''
+            LogonScript = ''
+            OU          = 'Sales'
+            FirstName   = 'Marie'
+            LastName    = 'Pierre'
         }
     )
 
     try {
         $templateRows | Export-Csv -LiteralPath $outPath -NoTypeInformation -Encoding UTF8
         Write-Host "CSV model created at '$outPath'." -ForegroundColor Green
-        Write-Host "Columns: FirstName, LastName, SamAccountName, Password, OU (use an OU name or distinguished name; leave OU blank to use the selected default)." -ForegroundColor Yellow
+        Write-Host "Columns: Username, Password, LogonScript, OU, FirstName, LastName. For editing, Username identifies the existing account; blank values keep its current settings and LogonScript can be set to CLEAR." -ForegroundColor Yellow
 
         $openFile = Read-Host "Open the CSV template now? [y/N]"
         if ($openFile -match '^(Y|Yes)$') {
@@ -235,86 +416,47 @@ function Invoke-CreateUsersWorkflow {
         return
     }
 
-    $logonScript = Get-LogonScriptChoice
-
     $mustChangeInput = Read-Host "User must change password at next logon? [y/N]"
     $mustChange      = $mustChangeInput -match '^(Y|Yes)$'
     $neverExpires    = $false
 
-    $csvPathInput = (Read-Host 'Enter full CSV path (columns: FirstName,LastName,SamAccountName,Password, optional OU) or leave blank for auto-generate').Trim('"').Trim()
+    $csvPathInput = (Read-Host 'Enter full CSV path (columns: Username,Password,LogonScript,OU; optional FirstName and LastName) or leave blank for auto-generate').Trim('"').Trim()
 
     if (-not [string]::IsNullOrWhiteSpace($csvPathInput)) {
-        if (-not (Test-Path -LiteralPath $csvPathInput -PathType Leaf)) {
-            Invoke-Pause-OnError -Message "CSV file not found: $csvPathInput"
-            return
-        }
-
         try {
-            $rawLines = @(Get-Content -LiteralPath $csvPathInput | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            if ($rawLines.Count -eq 0) {
-                Invoke-Pause-OnError -Message "CSV file is empty: $csvPathInput"
-                return
-            }
-
-            $firstRow = $rawLines[0] | ConvertFrom-Csv -Header 'Column1','Column2','Column3','Column4','Column5'
-            if ($firstRow.Column1 -eq 'FirstName' -and $firstRow.Column2 -eq 'LastName' -and
-                $firstRow.Column3 -eq 'SamAccountName' -and $firstRow.Column4 -eq 'Password') {
-                $rows = @(Import-Csv -LiteralPath $csvPathInput)
-            }
-            else {
-                $rows = @(Import-Csv -LiteralPath $csvPathInput -Header 'FirstName','LastName','SamAccountName','Password','OU')
-            }
+            $rows = @(Import-UserCsvRows -Path $csvPathInput)
         }
         catch {
             Invoke-Pause-OnError -Message "Failed to read CSV file '$csvPathInput': $($_.Exception.Message)"
             return
         }
 
-        if ($rows.Count -eq 0) {
-            Invoke-Pause-OnError -Message "CSV file contains no user rows: $csvPathInput"
-            return
-        }
-
         $ouCache = @{}
+        $ouCache[$ouName] = $ouObj
         foreach ($row in $rows) {
-            $requiredColumns = @('FirstName', 'LastName', 'SamAccountName', 'Password')
-            $missingColumns = @($requiredColumns | Where-Object { -not $row.PSObject.Properties[$_] })
-            if ($missingColumns.Count -gt 0) {
-                Write-Warning "Skipping a CSV row because required columns are missing: $($missingColumns -join ', ')."
+            $fn = ([string]$row.FirstName).Trim()
+            $ln = ([string]$row.LastName).Trim()
+            $sam = ([string]$row.Username).Trim()
+            $rowpwd = [string]$row.Password
+            $rowLogonScript = ([string]$row.LogonScript).Trim()
+            if ([string]::IsNullOrWhiteSpace($sam) -or [string]::IsNullOrWhiteSpace($rowpwd)) {
+                Write-Warning "Skipping a CSV row with an empty username or password."
+                continue
+            }
+            if (-not (Test-LogonScriptName -ScriptName $rowLogonScript)) {
+                Write-Warning "Skipping user '$sam' because logon script '$rowLogonScript' must end with .bat or .cmd."
                 continue
             }
 
-            $fn      = ([string]$row.FirstName).Trim()
-            $ln      = ([string]$row.LastName).Trim()
-            $sam     = ([string]$row.SamAccountName).Trim()
-            $rowpwd  = [string]$row.Password
-            if ([string]::IsNullOrWhiteSpace($fn) -or [string]::IsNullOrWhiteSpace($ln) -or
-                [string]::IsNullOrWhiteSpace($sam) -or [string]::IsNullOrWhiteSpace($rowpwd)) {
-                Write-Warning "Skipping a CSV row with an empty first name, last name, username, or password."
-                continue
-            }
-
-            $rowOuName = if ($row.PSObject.Properties['OU']) { ([string]$row.OU).Trim() } else { '' }
+            $rowOuName = ([string]$row.OU).Trim()
             $targetOuName = if ([string]::IsNullOrWhiteSpace($rowOuName)) { $ouName } else { $rowOuName }
-            if (-not $ouCache.ContainsKey($targetOuName)) {
-                try {
-                    if ($targetOuName -match '^OU=') {
-                        $rowOu = Get-TargetOUByName -OuName $targetOuName -DomainDN $DomainCtx.DistinguishedName -Server $DomainCtx.Server
-                        if (-not $rowOu) {
-                            throw "OU distinguished name '$targetOuName' was not found."
-                        }
-                    }
-                    else {
-                        $rowOu = Invoke-Ensure-TargetOU -OuName $targetOuName -DomainDN $DomainCtx.DistinguishedName -Server $DomainCtx.Server
-                    }
-                    $ouCache[$targetOuName] = $rowOu
-                }
-                catch {
-                    Write-Warning "Skipping user '$sam' because OU '$targetOuName' could not be resolved: $($_.Exception.Message)"
-                    continue
-                }
+            try {
+                $rowOu = Get-CachedTargetOU -OuName $targetOuName -DomainCtx $DomainCtx -Cache $ouCache
             }
-            $rowOu = $ouCache[$targetOuName]
+            catch {
+                Write-Warning "Skipping user '$sam' because OU '$targetOuName' could not be resolved: $($_.Exception.Message)"
+                continue
+            }
 
             if (Get-ADUser -Identity $sam -Server $DomainCtx.Server -ErrorAction SilentlyContinue) {
                 Write-Warning "User '$sam' already exists. Skipping."
@@ -323,20 +465,12 @@ function Invoke-CreateUsersWorkflow {
 
             try {
                 $securePwd = ConvertTo-SecureString $rowpwd -AsPlainText -Force
-                $upn = "$sam@$($DomainCtx.DnsRoot)"
                 $display = "$fn $ln".Trim()
+                if ([string]::IsNullOrWhiteSpace($display)) {
+                    $display = $sam
+                }
 
-                New-ADUser `
-                    -Name $sam `
-                    -GivenName $fn `
-                    -Surname $ln `
-                    -DisplayName $display `
-                    -SamAccountName $sam `
-                    -UserPrincipalName $upn `
-                    -Path $rowOu.DistinguishedName `
-                    -Server $DomainCtx.Server `
-                    -AccountPassword $securePwd `
-                    -Enabled $true | Out-Null
+                New-UserAccount -Username $sam -DisplayName $display -FirstName $fn -LastName $ln -Password $securePwd -TargetOuDN $rowOu.DistinguishedName -DomainCtx $DomainCtx
             }
             catch {
                 Invoke-Pause-OnError -Message "Failed to add user '$sam': $($_.Exception.Message)"
@@ -344,7 +478,7 @@ function Invoke-CreateUsersWorkflow {
             }
 
             try {
-                Invoke-Apply-UserOptions -Identity $sam -Server $DomainCtx.Server -LogonScript $logonScript -ChangePasswordAtNextLogon $mustChange -PasswordNeverExpires $neverExpires
+                Invoke-Apply-UserOptions -Identity $sam -Server $DomainCtx.Server -LogonScript $rowLogonScript -ChangePasswordAtNextLogon $mustChange -PasswordNeverExpires $neverExpires
                 Write-Host "Created user '$sam' ($display)." -ForegroundColor Green
             }
             catch {
@@ -353,6 +487,7 @@ function Invoke-CreateUsersWorkflow {
         }
     }
     else {
+        $logonScript = Get-LogonScriptChoice
         $countInput = Read-Host 'Enter number of users to generate (e.g. 1, 10, 50)'
         [int]$count = 0
         if (-not [int]::TryParse($countInput, [ref]$count) -or $count -lt 1) {
@@ -369,7 +504,6 @@ function Invoke-CreateUsersWorkflow {
             $uid = $i.ToString("D3")
             $sam = "$prefix$uid"
             $display = "$ouName $i"
-            $upn = "$sam@$($DomainCtx.DnsRoot)"
 
             if (Get-ADUser -Identity $sam -Server $DomainCtx.Server -ErrorAction SilentlyContinue) {
                 Write-Warning "User '$sam' already exists. Skipping."
@@ -377,15 +511,7 @@ function Invoke-CreateUsersWorkflow {
             }
 
             try {
-                New-ADUser `
-                    -Name $sam `
-                    -DisplayName $display `
-                    -SamAccountName $sam `
-                    -UserPrincipalName $upn `
-                    -Path $ouObj.DistinguishedName `
-                    -Server $DomainCtx.Server `
-                    -AccountPassword $securePwd `
-                    -Enabled $true | Out-Null
+                New-UserAccount -Username $sam -DisplayName $display -Password $securePwd -TargetOuDN $ouObj.DistinguishedName -DomainCtx $DomainCtx
             }
             catch {
                 Invoke-Pause-OnError -Message "[$i/$count] Failed to add user '$sam': $($_.Exception.Message)"
@@ -454,8 +580,8 @@ function Invoke-ListUsersWorkflow {
         return
     }
 
-    $formatted = $users | Select-Object SamAccountName, DisplayName,
-        @{ Name = 'OrganizationalUnit'; Expression = {
+    $formatted = $users | Select-Object @{ Name = 'Username'; Expression = { $_.SamAccountName } }, DisplayName,
+        @{ Name = 'OU'; Expression = {
             $pathSegments = ([string]$_.CanonicalName -split '/')
             if ($pathSegments.Count -gt 2) {
                 $pathSegments[1..($pathSegments.Count - 2)] -join '/'
@@ -464,18 +590,104 @@ function Invoke-ListUsersWorkflow {
                 ''
             }
         } },
-        Enabled, ScriptPath, PasswordNeverExpires, UserPrincipalName
+        @{ Name = 'LogonScript'; Expression = { $_.ScriptPath } },
+        Enabled, PasswordNeverExpires, UserPrincipalName
     $formatted | Format-Table -AutoSize
 
     $exportCsv = Read-Host "Export this list to a CSV file? [y/N]"
     if ($exportCsv -match '^(Y|Yes)$') {
         $outFile = (Read-Host "Enter output CSV path (e.g. C:\Temp\ad_users.csv)").Trim('"').Trim()
         try {
-            $formatted | Export-Csv -LiteralPath $outFile -NoTypeInformation -Encoding UTF8
+            $exportRows = $formatted | Select-Object Username,
+                @{ Name = 'Password'; Expression = { '' } },
+                LogonScript, OU, DisplayName, Enabled, PasswordNeverExpires, UserPrincipalName
+            $exportRows | Export-Csv -LiteralPath $outFile -NoTypeInformation -Encoding UTF8
             Write-Host "Exported $(@($formatted).Count) user(s) to '$outFile'." -ForegroundColor Green
         }
         catch {
             Invoke-Pause-OnError -Message "Failed to export CSV to '$outFile': $($_.Exception.Message)"
+        }
+    }
+}
+
+function Invoke-EditUsersFromCsvWorkflow {
+    param([Parameter(Mandatory)] $DomainCtx)
+
+    Write-Host "`n--- Edit Users from CSV ---" -ForegroundColor Cyan
+    Write-Host "Username identifies the existing account; leave Password, LogonScript, or OU blank to keep that setting. Use CLEAR to remove a logon script."
+    $csvPath = (Read-Host "Enter full CSV path (columns: Username, Password, LogonScript, OU)").Trim('"').Trim()
+    if ([string]::IsNullOrWhiteSpace($csvPath)) {
+        Invoke-Pause-OnError -Message "CSV path cannot be empty."
+        return
+    }
+    try {
+        $rows = @(Import-UserCsvRows -Path $csvPath)
+    }
+    catch {
+        Invoke-Pause-OnError -Message "Failed to read CSV file '$csvPath': $($_.Exception.Message)"
+        return
+    }
+    $ouCache = @{}
+    foreach ($row in $rows) {
+        $username = ([string]$row.Username).Trim()
+        if ([string]::IsNullOrWhiteSpace($username)) {
+            Write-Warning "Skipping a CSV row with an empty Username."
+            continue
+        }
+
+        try {
+            $user = Get-ADUser -Identity $username -Server $DomainCtx.Server -Properties ScriptPath -ErrorAction Stop
+        }
+        catch {
+            Write-Warning "Skipping '$username' because the account could not be found or read: $($_.Exception.Message)"
+            continue
+        }
+
+        $newPassword = [string]$row.Password
+        $newLogonScript = ([string]$row.LogonScript).Trim()
+        $targetOuName = ([string]$row.OU).Trim()
+        $changePassword = -not [string]::IsNullOrWhiteSpace($newPassword)
+        $changeLogonScript = -not [string]::IsNullOrWhiteSpace($newLogonScript)
+        $changeOu = -not [string]::IsNullOrWhiteSpace($targetOuName)
+
+        if (-not ($changePassword -or $changeLogonScript -or $changeOu)) {
+            Write-Warning "Skipping '$username' because the row contains no changes."
+            continue
+        }
+        if ($changeLogonScript -and -not (Test-LogonScriptName -ScriptName $newLogonScript -AllowClear)) {
+            Write-Warning "Skipping '$username' because logon script '$newLogonScript' must end with .bat or .cmd, or be CLEAR."
+            continue
+        }
+
+        $targetOu = $null
+        if ($changeOu) {
+            try {
+                $targetOu = Get-CachedTargetOU -OuName $targetOuName -DomainCtx $DomainCtx -Cache $ouCache
+            }
+            catch {
+                Write-Warning "Skipping '$username' because OU '$targetOuName' could not be resolved: $($_.Exception.Message)"
+                continue
+            }
+        }
+
+        try {
+            if ($changeOu) {
+                Move-ADObject -Identity $user.DistinguishedName -TargetPath $targetOu.DistinguishedName -Server $DomainCtx.Server
+            }
+            $userAttributes = @{}
+            if ($changeLogonScript) {
+                if ($newLogonScript -ieq 'CLEAR') {
+                    $userAttributes['Clear'] = @('scriptPath')
+                }
+                else {
+                    $userAttributes['ScriptPath'] = $newLogonScript
+                }
+            }
+            Set-UserAccountChanges -Identity $username -Server $DomainCtx.Server -Attributes $userAttributes -Password $newPassword
+            Write-Host "Updated user '$username'." -ForegroundColor Green
+        }
+        catch {
+            Write-Warning "Failed to fully update '$username'; earlier changes in this row may already have been applied: $($_.Exception.Message)"
         }
     }
 }
@@ -517,51 +729,40 @@ function Invoke-EditUserWorkflow {
     $newPwd     = Read-Host "Reset password to new value (leave blank to keep current password)"
 
     try {
-        $setParams = @{ Identity = $user.SamAccountName }
-        $setParams['Server'] = $DomainCtx.Server
-        $hasFieldChanges = $false
+        if (-not (Test-LogonScriptName -ScriptName $newScript -AllowClear)) {
+            throw "Logon script must end with .bat or .cmd, be CLEAR, or be left blank."
+        }
 
-        if (-not [string]::IsNullOrWhiteSpace($newDisplay)) { $setParams['DisplayName'] = $newDisplay.Trim(); $hasFieldChanges = $true }
-        if (-not [string]::IsNullOrWhiteSpace($newGiven))   { $setParams['GivenName']   = $newGiven.Trim();   $hasFieldChanges = $true }
-        if (-not [string]::IsNullOrWhiteSpace($newSurname)) { $setParams['Surname']     = $newSurname.Trim(); $hasFieldChanges = $true }
+        $userAttributes = @{}
+
+        if (-not [string]::IsNullOrWhiteSpace($newDisplay)) { $userAttributes['DisplayName'] = $newDisplay.Trim() }
+        if (-not [string]::IsNullOrWhiteSpace($newGiven))   { $userAttributes['GivenName']   = $newGiven.Trim() }
+        if (-not [string]::IsNullOrWhiteSpace($newSurname)) { $userAttributes['Surname']     = $newSurname.Trim() }
 
         if ($newScript -eq 'CLEAR') {
-            $setParams['Clear'] = @('scriptPath')
-            $hasFieldChanges = $true
+            $userAttributes['Clear'] = @('scriptPath')
         }
         elseif (-not [string]::IsNullOrWhiteSpace($newScript)) {
-            $setParams['ScriptPath'] = $newScript.Trim()
-            $hasFieldChanges = $true
+            $userAttributes['ScriptPath'] = $newScript.Trim()
         }
 
         if ($newEnabled -match '^(E|Enable)$') {
-            $setParams['Enabled'] = $true
-            $hasFieldChanges = $true
+            $userAttributes['Enabled'] = $true
         }
         elseif ($newEnabled -match '^(D|Disable)$') {
-            $setParams['Enabled'] = $false
-            $hasFieldChanges = $true
+            $userAttributes['Enabled'] = $false
         }
 
         if ($newPwdOpt -match '^(C|Change)$') {
-            $setParams['PasswordNeverExpires']    = $false
-            $setParams['ChangePasswordAtLogon'] = $true
-            $hasFieldChanges = $true
+            $userAttributes['PasswordNeverExpires'] = $false
+            $userAttributes['ChangePasswordAtLogon'] = $true
         }
         elseif ($newPwdOpt -match '^(N|Never)$') {
-            $setParams['PasswordNeverExpires']    = $true
-            $setParams['ChangePasswordAtLogon'] = $false
-            $hasFieldChanges = $true
+            $userAttributes['PasswordNeverExpires'] = $true
+            $userAttributes['ChangePasswordAtLogon'] = $false
         }
 
-        if ($hasFieldChanges) {
-            Set-ADUser @setParams
-        }
-
-        if (-not [string]::IsNullOrWhiteSpace($newPwd)) {
-            $sec = ConvertTo-SecureString $newPwd -AsPlainText -Force
-            Set-ADAccountPassword -Identity $user.SamAccountName -Server $DomainCtx.Server -NewPassword $sec -Reset
-        }
+        Set-UserAccountChanges -Identity $user.SamAccountName -Server $DomainCtx.Server -Attributes $userAttributes -Password $newPwd
 
         Write-Host "Successfully updated '$($user.SamAccountName)'." -ForegroundColor Green
     }
@@ -578,22 +779,24 @@ while ($true) {
     Write-Host " AD DS User Management ($($domainCtx.DnsRoot))" -ForegroundColor Cyan
     Write-Host "==========================================" -ForegroundColor Cyan
     Write-Host "1. Create Users (Auto-generate or CSV)"
-    Write-Host "2. List Existing Users (by OU or Search)"
-    Write-Host "3. Edit an Existing User"
-    Write-Host "4. Export CSV Model / Template"
-    Write-Host "5. Switch Target Domain"
-    Write-Host "6. Exit"
-    $choice = (Read-Host "Select an option [1-6]").Trim()
+    Write-Host "2. List and Export Existing Users (by OU or Search)"
+    Write-Host "3. Edit an Existing User (Interactive)"
+    Write-Host "4. Edit Users from CSV"
+    Write-Host "5. Export CSV Model / Template"
+    Write-Host "6. Switch Target Domain"
+    Write-Host "7. Exit"
+    $choice = (Read-Host "Select an option [1-7]").Trim()
 
     switch ($choice) {
         '1' { Invoke-CreateUsersWorkflow -DomainCtx $domainCtx }
         '2' { Invoke-ListUsersWorkflow -DomainCtx $domainCtx }
         '3' { Invoke-EditUserWorkflow -DomainCtx $domainCtx }
-        '4' { Invoke-ExportCsvTemplateWorkflow }
-        '5' { $domainCtx = Get-TargetDomainContext }
-        '6' { Write-Host "Exiting."; break }
-        default { Invoke-Pause-OnError -Message "Please enter a number between 1 and 6." }
+        '4' { Invoke-EditUsersFromCsvWorkflow -DomainCtx $domainCtx }
+        '5' { Invoke-ExportCsvTemplateWorkflow }
+        '6' { $domainCtx = Get-TargetDomainContext }
+        '7' { Write-Host "Exiting."; break }
+        default { Invoke-Pause-OnError -Message "Please enter a number between 1 and 7." }
     }
 
-    if ($choice -eq '6') { break }
+    if ($choice -eq '7') { break }
 }

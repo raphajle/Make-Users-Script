@@ -1,50 +1,152 @@
 # Make-Users-Script
 
-An interactive PowerShell tool for managing Active Directory users. It can create users individually or from a CSV, list and export users, edit existing accounts, and generate a CSV template.
+This repository contains two Windows tools:
+
+- `Make-Users-Script.ps1`: an interactive Active Directory user manager.
+- `MapUserFolder.cmd`: a logon script that maps a shared user folder to a drive.
 
 ## Requirements
 
-- Windows PowerShell
-- The Active Directory PowerShell module (RSAT / AD DS tools)
-- An account with the required permissions to create and manage users and OUs
-- Run PowerShell as Administrator
+For `Make-Users-Script.ps1`:
 
-The script attempts to detect the local Active Directory domain at startup. If detection is unavailable or you choose not to use the detected domain, it prompts for the domain name and extension.
+- Windows PowerShell and the Active Directory PowerShell module (RSAT / AD DS tools).
+- Run PowerShell as Administrator with an account permitted to manage the target users and OUs.
+- Network access to the target Active Directory domain.
 
-## Create users
+For `MapUserFolder.cmd`, use Windows Command Prompt and ensure the SMB share is
+reachable with the required share and NTFS permissions.
 
-Choose **Create Users** from the menu, select a default target OU, and then choose CSV import or automatic username generation. The default OU is checked and created under the domain if it does not already exist. Automatic generation puts all generated users in this OU.
+## Active Directory user manager
 
-### CSV import across multiple OUs
+At startup, the PowerShell script detects the local computer's domain and asks
+whether to use it. If detection fails or you decline, enter the domain name and
+extension when prompted. **Switch Target Domain** repeats this process; the
+selected domain is used by subsequent user operations.
 
-CSV import supports an optional `OU` column. Each row can specify a different OU, allowing one import to create users in multiple OUs.
+### Add users
+
+Choose **Create Users**, enter a default target OU, then either provide a CSV
+path or leave it blank for automatic username generation. The default OU is
+looked up and created under the domain if a simple OU with that name does not
+exist. CSV rows can choose different OUs.
+
+#### CSV import format
+
+Use the following columns; `Username` and `Password` are required. The logon
+script and OU are optional, as are first and last names:
 
 ```csv
-FirstName,LastName,SamAccountName,Password,OU
-Alex,Martin,amartin,ReplaceWithAUniquePassword,Students
-Jamie,Lee,jlee,ReplaceWithAUniquePassword,"OU=Sales,DC=example,DC=com"
-Taylor,Kim,tkim,ReplaceWithAUniquePassword,
+Username,Password,LogonScript,OU,FirstName,LastName
+amartin,ReplaceWithAUniquePassword,MapUserFolder.cmd,Students,Alex,Martin
+jlee,ReplaceWithAUniquePassword,,"OU=Sales,DC=example,DC=com",Jamie,Lee
 ```
 
-- `OU` may contain an OU name or its distinguished name (DN).
-- A blank `OU` uses the default target OU selected when the workflow starts.
-- An existing OU name must identify exactly one OU in the domain. If a simple OU name is not found, the script creates it directly under the domain.
-- A DN must identify an existing OU; missing DNs are not created.
-- The `OU` column is optional. Existing CSV files with `FirstName`, `LastName`, `SamAccountName`, and `Password` continue to use the selected default OU.
-- CSV files may include a header row. Headerless files with four or five columns are also accepted, in the same column order.
+- Without first and last names, the username is used as the display name.
+- `LogonScript` must end in `.bat` or `.cmd`. It is set per row; blank means no logon script for a new user.
+- `OU` accepts a simple OU name, an existing relative OU path such as `Students/Grade1` (slash or backslash separators), or an existing distinguished name (DN). A blank value uses the selected default OU.
+- A missing simple OU name is created directly under the domain. Hierarchical paths and DNs must already exist. Duplicate simple OU names are ambiguous; use a path or DN to identify the OU.
+- `SamAccountName` is accepted as an alias for `Username`; `Logon_Script` and `ScriptPath` are accepted aliases for `LogonScript`.
+- Legacy CSVs with `FirstName,LastName,SamAccountName,Password` and an optional fifth `OU` column are supported, including headerless legacy files.
 
-Use **Export CSV Model / Template** from the menu for a sample CSV. Fill in a unique password for each user before importing. Passwords in CSV files are plain text, so protect the file appropriately and remove it securely when it is no longer needed.
+Rows with missing usernames or passwords, invalid logon scripts, unresolved OUs,
+or usernames that already exist are skipped with a warning. The workflow asks
+whether the new accounts must change their password at next logon.
 
-Rows with missing required values, an unresolved or ambiguous OU, or a username that already exists are skipped with a warning. The workflow also prompts for password-change and logon-script options.
+#### Automatic username generation
 
-## Other menu options
+If no CSV path is entered, choose a user count, a username prefix (defaults to
+the selected OU name), and a password entered as a secure prompt. Usernames are
+numbered with three digits (for example, `Students001`). The workflow also
+prompts for an optional `.bat` or `.cmd` logon script and can open the machine's
+`\\<COMPUTERNAME>\netlogon` share in Explorer.
 
-- **List Existing Users**: list users in a selected OU or search across the domain; optionally export the results to CSV.
-- **Edit an Existing User**: update account details, status, logon script, or password.
-- **Export CSV Model / Template**: create a sample CSV import file.
-- **Switch Target Domain**: connect the tool to another domain.
+#### CSV passwords and templates
 
-## Run
+Passwords in import files are plain text. Protect these files and remove them
+when no longer needed. **Export CSV Model / Template** creates
+`newusers_template.csv` in the current directory by default, adds the `.csv`
+extension if needed, creates a missing parent directory, and offers to open the
+file. Fill in unique passwords before importing.
+
+### Edit users
+
+**Edit Users from CSV** edits multiple existing accounts. `Username` identifies
+the account and is not renamed by this workflow. The optional `Password`,
+`LogonScript`, and `OU` fields change only when nonblank:
+
+- A password value resets the account password.
+- A `.bat` or `.cmd` logon-script value updates the script; `CLEAR` removes it.
+- An OU name, existing relative path, or existing DN moves the account.
+- A missing simple OU name is created under the domain; a missing path or DN is
+  not created.
+- Rows without a username or any change are skipped. Errors are reported per
+  row; earlier changes in a row may already have taken effect if a later
+  operation fails.
+
+The CSV from **List and Export Existing Users** is a useful starting point for
+edits. It includes a blank `Password` column because Active Directory does not
+allow passwords to be exported. Blank fields leave settings unchanged.
+
+**Edit an Existing User (Interactive)** handles one account. Blank prompts keep
+the current value. It can change display name, first name, last name, and logon
+script; enable or disable the account; set either “must change password at next
+logon” or “password never expires”; and reset the password. Enter `CLEAR` to
+remove the logon script. Logon scripts must end in `.bat` or `.cmd`.
+
+### List and export users
+
+**List and Export Existing Users** can list users in a selected OU (or the whole
+domain when the OU prompt is left blank) or search the whole domain by username,
+given name, surname, or display name. Results show username, display name, OU,
+logon script, account status, password-expiration setting, and UPN. You can
+export the results to UTF-8 CSV; the export includes a blank `Password` field
+for use with the edit workflow.
+
+### Main menu
+
+1. **Create Users** — CSV import or automatic username generation.
+2. **List and Export Existing Users** — list by OU or search, then optionally export.
+3. **Edit an Existing User (Interactive)** — update one account.
+4. **Edit Users from CSV** — update multiple accounts.
+5. **Export CSV Model / Template** — generate the add/edit CSV model.
+6. **Switch Target Domain** — select the domain for subsequent operations.
+7. **Exit**.
+
+## Map user folders at logon
+
+`MapUserFolder.cmd` maps a shared folder on a file server to a drive letter. The
+server path must be relative to the server and include the SMB share name. For
+example, `UserFolders\Campus\Students` maps to
+`\\CCH-SRV\UserFolders\Campus\Students`.
+
+From Command Prompt, change to the directory containing the script and run it
+with the server name, server path, and optionally a drive letter:
+
+```cmd
+MapUserFolder.cmd CCH-SRV UserFolders\Campus\Students Y:
+MapUserFolder.cmd CCH-SRV "UserFolders\%USERNAME%"
+```
+
+- The server name is optional and defaults to `CCH-SRV`. Because the path is
+  the second argument, pass an empty first argument to use the default:
+  `MapUserFolder.cmd "" UserFolders\Sales`.
+- The server path is required and may use forward or backslashes.
+- The drive letter is optional and defaults to `Z:`.
+- If the drive letter is already in use, the script attempts to remove its
+  existing mapping before mapping the new path. The mapping is non-persistent.
+- The script logs the target and `net use` results to
+  `%TEMP%\MapUserFolder.log`. A mapping failure is logged and does not block
+  logon; a missing required path exits with code 1.
+- Show usage with `MapUserFolder.cmd help`, `MapUserFolder.cmd -h`,
+  `MapUserFolder.cmd --help`, or `MapUserFolder.cmd /?`.
+- Open the log in the default application with `MapUserFolder.cmd debug`,
+  `MapUserFolder.cmd -d`, `MapUserFolder.cmd --debug`, or `MapUserFolder.cmd /d`.
+  These options must be the first argument and the log must already exist.
+
+The target share must be reachable and the user must have the required share
+and NTFS permissions.
+
+## Run the PowerShell user manager
 
 Open an elevated PowerShell window, change to the directory containing the script, and run:
 
