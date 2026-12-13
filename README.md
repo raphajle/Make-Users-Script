@@ -35,14 +35,15 @@ main-menu display.
 
 ### Add users
 
-Choose **Manage Users**, then select **Add users from CSV** or **Add users
-automatically**. Select the default target OU from the numbered terminal list,
-or choose to create a new OU. CSV rows can choose different OUs.
+Choose **Manage Users**, then select **Add or update users from CSV** or **Add
+users automatically**. Select the default target OU from the numbered terminal
+list, or choose to create a new OU. CSV rows can choose different OUs.
 
 #### CSV import format
 
-Use the following columns; `Username` and `Password` are required. The logon
-script and OU are optional, as are first and last names:
+Use the following columns. `Username` is required for every row. `Password` is
+required for new accounts and optional for existing accounts. The logon script,
+OU, first name, and last name are optional:
 
 ```csv
 Username,Password,LogonScript,OU,FirstName,LastName
@@ -52,17 +53,27 @@ jlee,ReplaceWithAUniquePassword,,"OU=Sales,DC=example,DC=com",Jamie,Lee
 
 - Without first and last names, the username is used as the display name.
 - `LogonScript` must end in `.bat` or `.cmd`. It is set per row; blank means no logon script for a new user.
-- `OU` accepts a simple OU name, an existing relative OU path such as `Students/Grade1` (slash or backslash separators), or an existing distinguished name (DN). A blank value uses the selected default OU.
+- `OU` accepts a simple OU name, an existing relative OU path such as `Students/Grade1` (slash or backslash separators), or an existing distinguished name (DN). For a new account, a blank value uses the selected default OU; for an existing account, blank leaves its OU unchanged.
 - A missing simple OU name is created directly under the domain. Hierarchical paths and DNs must already exist. Duplicate simple OU names are ambiguous; use a path or DN to identify the OU.
 - `SamAccountName` is accepted as an alias for `Username`; `Logon_Script` and `ScriptPath` are accepted aliases for `LogonScript`.
 - Legacy CSVs with `FirstName,LastName,SamAccountName,Password` and an optional fifth `OU` column are supported, including headerless legacy files.
 
-Rows with missing usernames or passwords, invalid logon scripts, unresolved OUs,
-or usernames that already exist are skipped with a warning. The workflow asks
-whether the new accounts must change their password at next logon. After the
-CSV action, a terminal report lists each row's outcome and details, then shows
-counts for created, partial, failed, and skipped rows. Press Enter to return to
-the menu.
+For each CSV row, the workflow looks up the account by username. If it does not
+exist, the script creates it; if it exists, the script updates only nonblank
+fields. For new accounts, a password is required and blank first/last names
+default the display name to the username. For existing accounts, a blank
+password, name, logon script, or OU leaves that value unchanged. Use `CLEAR` in
+`LogonScript` to remove an existing account's logon script. `CLEAR` is not valid
+for a new account. Rows with a missing username, missing new-account password,
+invalid logon script, or unresolved OU are skipped with a warning. Lookup and
+account-operation errors are reported as failed or partial outcomes rather than
+being treated as missing users. The workflow asks whether new accounts must
+change their password at next logon.
+
+After import, a terminal report lists each row's outcome and details, then
+shows counts for created, updated, partial, failed, and skipped rows. Existing
+account updates can be partial if one operation succeeds before a later
+operation fails. Press Enter to return to the menu.
 
 #### Automatic username generation
 
@@ -80,28 +91,9 @@ when no longer needed. **Export CSV Model / Template** creates
 extension if needed, creates a missing parent directory, and offers to open the
 file. Fill in unique passwords before importing.
 
-### Edit users
-
-From **Manage Users**, choose **Edit users from CSV** to edit multiple existing
-accounts. `Username` identifies the account and is not renamed by this workflow.
-The optional `Password`, `LogonScript`, and `OU` fields change only when nonblank:
-
-- A password value resets the account password.
-- A `.bat` or `.cmd` logon-script value updates the script; `CLEAR` removes it.
-- An OU name, existing relative path, or existing DN moves the account.
-- A missing simple OU name is created under the domain; a missing path or DN is
-  not created.
-- Rows without a username or any change are skipped. Errors are reported per
-  row; earlier changes in a row may already have taken effect if a later
-  operation fails.
-
-After the CSV action, a terminal report lists each row's outcome and details,
-then shows counts for updated, partial, and skipped rows. Press Enter to return
-to the menu.
-
 The CSV from **List and Export Existing Users** is a useful starting point for
-edits. It includes a blank `Password` column because Active Directory does not
-allow passwords to be exported. Blank fields leave settings unchanged.
+updates. It includes a blank `Password` column because Active Directory does not
+allow passwords to be exported. Blank fields leave existing settings unchanged.
 
 From **Manage Users**, choose **Edit one user** to search and select a single
 account in a numbered terminal list. Blank prompts keep the current value. It
@@ -118,12 +110,12 @@ display name. OU choices and matching users appear in numbered terminal lists.
 Select multiple users by entering comma-separated numbers (such as `1,3`); only
 selected users are exported to UTF-8 CSV. Results include username, display
 name, OU, logon script, account status, password-expiration setting, and UPN.
-The export includes a blank `Password` field for use with the edit workflow.
+The export includes a blank `Password` field for use with the add/update workflow.
 
 ### Main menu
 
-- **Manage Users** — add from CSV, add automatically, edit one user, or edit
-  users from CSV.
+- **Manage Users** — add or update users from CSV, add users automatically, or
+  edit one user.
 - **List and Export Existing Users** — browse by OU or search, then optionally
   export selected users.
 - **Export CSV Model / Template** — generate the add/edit CSV model.
