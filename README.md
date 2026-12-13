@@ -9,26 +9,35 @@ This repository contains two Windows tools:
 
 For `Make-Users-Script.ps1`:
 
-- Windows PowerShell and the Active Directory PowerShell module (RSAT / AD DS tools).
+- Windows PowerShell with the Active Directory PowerShell module (RSAT / AD DS
+  tools) and `Out-GridView` available.
 - Run PowerShell as Administrator with an account permitted to manage the target users and OUs.
 - Network access to the target Active Directory domain.
+- An interactive Windows desktop session for graphical menus and selectors. The
+  script stops with an error if `Out-GridView` is unavailable; it does not fall
+  back to numbered menus.
 
 For `MapUserFolder.cmd`, use Windows Command Prompt and ensure the SMB share is
 reachable with the required share and NTFS permissions.
 
 ## Active Directory user manager
 
-At startup, the PowerShell script detects the local computer's domain and asks
-whether to use it. If detection fails or you decline, enter the domain name and
-extension when prompted. **Switch Target Domain** repeats this process; the
-selected domain is used by subsequent user operations.
+At startup, the PowerShell script detects the local computer's domain and
+displays a graphical selector to use it or enter another domain. If detection
+fails, enter the domain name and extension at the prompts. Closing the initial
+selector uses the detected domain. **Switch Target Domain** repeats this
+process; closing the selector during a switch keeps the current target domain.
+
+The main menu and action menus use `Out-GridView` selection windows. Closing the
+main menu exits the script; closing a submenu cancels that action and returns to
+the main menu. Text values such as paths, names, passwords, and search terms
+remain regular prompts.
 
 ### Add users
 
-Choose **Create Users**, enter a default target OU, then either provide a CSV
-path or leave it blank for automatic username generation. The default OU is
-looked up and created under the domain if a simple OU with that name does not
-exist. CSV rows can choose different OUs.
+Choose **Manage Users**, then select **Add users from CSV** or **Add users
+automatically**. Select the default target OU from the graphical OU list, or
+choose to create a new OU. CSV rows can choose different OUs.
 
 #### CSV import format
 
@@ -54,11 +63,11 @@ whether the new accounts must change their password at next logon.
 
 #### Automatic username generation
 
-If no CSV path is entered, choose a user count, a username prefix (defaults to
-the selected OU name), and a password entered as a secure prompt. Usernames are
-numbered with three digits (for example, `Students001`). The workflow also
-prompts for an optional `.bat` or `.cmd` logon script and can open the machine's
-`\\<COMPUTERNAME>\netlogon` share in Explorer.
+Choose a user count, a username prefix (defaults to the selected OU name), and
+a password entered as a secure prompt. Usernames are numbered with three digits
+(for example, `Students001`). The workflow also prompts for an optional `.bat`
+or `.cmd` logon script and can open the machine's `\\<COMPUTERNAME>\netlogon`
+share in Explorer.
 
 #### CSV passwords and templates
 
@@ -70,9 +79,9 @@ file. Fill in unique passwords before importing.
 
 ### Edit users
 
-**Edit Users from CSV** edits multiple existing accounts. `Username` identifies
-the account and is not renamed by this workflow. The optional `Password`,
-`LogonScript`, and `OU` fields change only when nonblank:
+From **Manage Users**, choose **Edit users from CSV** to edit multiple existing
+accounts. `Username` identifies the account and is not renamed by this workflow.
+The optional `Password`, `LogonScript`, and `OU` fields change only when nonblank:
 
 - A password value resets the account password.
 - A `.bat` or `.cmd` logon-script value updates the script; `CLEAR` removes it.
@@ -87,30 +96,32 @@ The CSV from **List and Export Existing Users** is a useful starting point for
 edits. It includes a blank `Password` column because Active Directory does not
 allow passwords to be exported. Blank fields leave settings unchanged.
 
-**Edit an Existing User (Interactive)** handles one account. Blank prompts keep
-the current value. It can change display name, first name, last name, and logon
-script; enable or disable the account; set either “must change password at next
-logon” or “password never expires”; and reset the password. Enter `CLEAR` to
-remove the logon script. Logon scripts must end in `.bat` or `.cmd`.
+From **Manage Users**, choose **Edit one user** to search and select a single
+account in a graphical list. Blank prompts keep the current value. It can change
+display name, first name, last name, and logon script; enable or disable the
+account; set either “must change password at next logon” or “password never
+expires”; and reset the password. Enter `CLEAR` to remove the logon script.
+Logon scripts must end in `.bat` or `.cmd`.
 
 ### List and export users
 
-**List and Export Existing Users** can list users in a selected OU (or the whole
-domain when the OU prompt is left blank) or search the whole domain by username,
-given name, surname, or display name. Results show username, display name, OU,
-logon script, account status, password-expiration setting, and UPN. You can
-export the results to UTF-8 CSV; the export includes a blank `Password` field
-for use with the edit workflow.
+**List and Export Existing Users** can list users in a selected OU (or the
+entire domain) or search the whole domain by username, given name, surname, or
+display name. OU and user results are shown in graphical selectors. The user
+list supports selecting multiple rows; only selected users are exported to
+UTF-8 CSV. Results include username, display name, OU, logon script, account
+status, password-expiration setting, and UPN. The export includes a blank
+`Password` field for use with the edit workflow.
 
 ### Main menu
 
-1. **Create Users** — CSV import or automatic username generation.
-2. **List and Export Existing Users** — list by OU or search, then optionally export.
-3. **Edit an Existing User (Interactive)** — update one account.
-4. **Edit Users from CSV** — update multiple accounts.
-5. **Export CSV Model / Template** — generate the add/edit CSV model.
-6. **Switch Target Domain** — select the domain for subsequent operations.
-7. **Exit**.
+- **Manage Users** — add from CSV, add automatically, edit one user, or edit
+  users from CSV.
+- **List and Export Existing Users** — browse by OU or search, then optionally
+  export selected users.
+- **Export CSV Model / Template** — generate the add/edit CSV model.
+- **Switch Target Domain** — select the domain for subsequent operations.
+- **Exit**.
 
 ## Map user folders at logon
 

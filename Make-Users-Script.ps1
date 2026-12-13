@@ -2,9 +2,15 @@
 .SYNOPSIS
     Interactive Active Directory user manager for CSV and manual user workflows.
 .DESCRIPTION
-    Uses the ActiveDirectory module to add users from CSV or automatic username
-    generation, edit one user interactively or many users from CSV, list and export
-    users, generate an add/edit CSV template, and switch the target domain.
+    Uses the ActiveDirectory module and Out-GridView selectors to add users from
+    CSV or automatic username generation, edit one user interactively or many
+    users from CSV, list and export users, generate an add/edit CSV template,
+    and switch the target domain. Text values such as names, passwords, search
+    terms, and paths are entered at prompts; menus and record selection use
+    graphical selectors.
+
+    Requires Windows PowerShell with the ActiveDirectory module and Out-GridView
+    available, plus an elevated account authorized to manage the target domain.
 
     Add CSV columns: Username and Password are required. LogonScript and OU are
     optional; FirstName and LastName are optional. LogonScript accepts .bat/.cmd.
@@ -70,31 +76,76 @@ catch {
     Invoke-Pause-OnError -Message "Failed to load the ActiveDirectory module: $($_.Exception.Message)" -ExitAfterPause -ExitCode 1
 }
 
-# 3. Resolve domain details (auto-detect with manual fallback)
+if (-not (Get-Command Out-GridView -ErrorAction SilentlyContinue)) {
+    Invoke-Pause-OnError -Message "Out-GridView is required. Run this script in Windows PowerShell with the graphical tools available." -ExitAfterPause -ExitCode 1
+}
+
+function Select-GridChoice {
+    param(
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)][object[]]$Items
+    )
+
+    $selection = @($Items | Out-GridView -Title $Title -OutputMode Single)
+    if ($selection.Count -eq 0) {
+        return $null
+    }
+
+    return $selection[0]
+}
+
+function Select-GridItems {
+    param(
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)][object[]]$Items
+    )
+
+    return @($Items | Out-GridView -Title $Title -OutputMode Multiple)
+}
+
+# Detect a domain when possible; cancelling the selector keeps the current target.
 function Get-TargetDomainContext {
+    param([object]$CurrentContext)
+
+    $detectedContext = $null
     try {
         $dom = Get-ADDomain -Current LocalComputer
         Write-Host "Detected AD Domain: $($dom.DNSRoot) ($($dom.DistinguishedName))" -ForegroundColor Cyan
-        $useDetected = Read-Host "Use this domain? [Y/n]"
-        if ($useDetected -match '^(N|No)$') {
-            throw "Manual domain requested."
-        }
-        return [PSCustomObject]@{
+        $detectedContext = [PSCustomObject]@{
             DnsRoot           = $dom.DNSRoot
             DistinguishedName = $dom.DistinguishedName
             Server            = $dom.DNSRoot
         }
     }
     catch {
-        $domainName = (Read-Host 'Enter domain name (e.g. "canado" or "example")').Trim()
-        $ext        = (Read-Host 'Enter domain extension (e.g. "edu", "ht", "com")').Trim().TrimStart('.')
-        $dnsRoot    = "$domainName.$ext"
-        $dcParts    = ($dnsRoot -split '\.') | ForEach-Object { "DC=$_" }
-        return [PSCustomObject]@{
-            DnsRoot           = $dnsRoot
-            DistinguishedName = ($dcParts -join ',')
-            Server            = $dnsRoot
+        $detectedContext = $null
+    }
+
+    if ($detectedContext) {
+        $useDetectedOption = "Use detected domain ($($detectedContext.DnsRoot))"
+        $domainOptions = @($useDetectedOption, 'Enter a different domain')
+        $domainChoice = Select-GridChoice -Title 'Select the target domain' -Items $domainOptions
+
+        if ($null -eq $domainChoice) {
+            if ($CurrentContext) { return $CurrentContext }
+            return $detectedContext
         }
+        if ($domainChoice -eq $useDetectedOption) {
+            return $detectedContext
+        }
+    }
+    elseif ($CurrentContext) {
+        Write-Warning "The local domain could not be detected. Entering a new target domain."
+    }
+
+    $domainName = (Read-Host 'Enter domain name (e.g. "canado" or "example")').Trim()
+    $ext        = (Read-Host 'Enter domain extension (e.g. "edu", "ht", "com")').Trim().TrimStart('.')
+    $dnsRoot    = "$domainName.$ext"
+    $dcParts    = ($dnsRoot -split '\.') | ForEach-Object { "DC=$_" }
+    return [PSCustomObject]@{
+        DnsRoot           = $dnsRoot
+        DistinguishedName = ($dcParts -join ',')
+        Server            = $dnsRoot
     }
 }
 
@@ -175,6 +226,69 @@ function Get-CachedTargetOU {
     return $Cache[$OuName]
 }
 
+function Get-TargetOUOptions {
+    param([Parameter(Mandatory)]$DomainCtx)
+
+    $ous = @(Get-ADOrganizationalUnit -Filter * -SearchBase $DomainCtx.DistinguishedName -Server $DomainCtx.Server -Properties CanonicalName | Sort-Object CanonicalName)
+    foreach ($ou in $ous) {
+        $canonicalParts = ([string]$ou.CanonicalName -split '/')
+        $relativePath = if ($canonicalParts.Count -gt 1) {
+            $canonicalParts[1..($canonicalParts.Count - 1)] -join '/'
+        }
+        else {
+            ''
+        }
+
+        [PSCustomObject]@{
+            Name              = $ou.Name
+            Path              = $relativePath
+            DistinguishedName = $ou.DistinguishedName
+        }
+    }
+}
+
+function Select-TargetOU {
+    param(
+        [Parameter(Mandatory)]$DomainCtx,
+        [switch]$AllowCreate
+    )
+
+    $options = @(Get-TargetOUOptions -DomainCtx $DomainCtx)
+    if ($AllowCreate) {
+        $options += [PSCustomObject]@{
+            Name              = '[Create a new OU]'
+            Path              = ''
+            DistinguishedName = ''
+        }
+    }
+
+    $selection = Select-GridChoice -Title 'Select a target OU' -Items $options
+    if ($null -eq $selection) {
+        return $null
+    }
+    if ([string]::IsNullOrWhiteSpace($selection.DistinguishedName)) {
+        $ouName = (Read-Host 'Enter the new OU name').Trim()
+        if ([string]::IsNullOrWhiteSpace($ouName)) {
+            return $null
+        }
+        return Invoke-Ensure-TargetOU -OuName $ouName -DomainDN $DomainCtx.DistinguishedName -Server $DomainCtx.Server
+    }
+
+    return $selection
+}
+
+function Search-TargetUsers {
+    param(
+        [Parameter(Mandatory)]$DomainCtx,
+        [Parameter(Mandatory)][string]$Term,
+        [string[]]$Properties = @('DisplayName', 'GivenName', 'Surname', 'ScriptPath', 'Enabled', 'PasswordNeverExpires', 'UserPrincipalName', 'CanonicalName')
+    )
+
+    $escapedTerm = $Term.Replace('\', '\5c').Replace('*', '\2a').Replace('(', '\28').Replace(')', '\29').Replace([string][char]0, '\00')
+    $ldapFilter = "(|(sAMAccountName=*$escapedTerm*)(displayName=*$escapedTerm*)(givenName=*$escapedTerm*)(sn=*$escapedTerm*))"
+    return @(Get-ADUser -LDAPFilter $ldapFilter -Server $DomainCtx.Server -Properties $Properties | Sort-Object SamAccountName)
+}
+
 function Test-LogonScriptName {
     param(
         [string]$ScriptName,
@@ -192,8 +306,8 @@ function Test-LogonScriptName {
 }
 
 function Get-LogonScriptChoice {
-    $openNetlogon = Read-Host "Open \\$env:COMPUTERNAME\netlogon in Explorer? [y/N]"
-    if ($openNetlogon -match '^(Y|Yes)$') {
+    $openNetlogon = Select-GridChoice -Title "Open \\$env:COMPUTERNAME\netlogon?" -Items @('Yes', 'No')
+    if ($openNetlogon -eq 'Yes') {
         $netlogonPath = "\\$env:COMPUTERNAME\netlogon"
         if (Test-Path $netlogonPath) {
             Start-Process explorer.exe $netlogonPath
@@ -389,8 +503,8 @@ function Invoke-ExportCsvTemplateWorkflow {
         Write-Host "CSV model created at '$outPath'." -ForegroundColor Green
         Write-Host "Columns: Username, Password, LogonScript, OU, FirstName, LastName. For editing, Username identifies the existing account; blank values keep its current settings and LogonScript can be set to CLEAR." -ForegroundColor Yellow
 
-        $openFile = Read-Host "Open the CSV template now? [y/N]"
-        if ($openFile -match '^(Y|Yes)$') {
+        $openFile = Select-GridChoice -Title 'Open the CSV template now?' -Items @('Yes', 'No')
+        if ($openFile -eq 'Yes') {
             Start-Process -FilePath $outPath
         }
     }
@@ -400,29 +514,36 @@ function Invoke-ExportCsvTemplateWorkflow {
 }
 
 function Invoke-CreateUsersWorkflow {
-    param([Parameter(Mandatory)] $DomainCtx)
-
-    $ouName = (Read-Host 'Enter target OU name (e.g. "Students", "Sales")').Trim()
-    if ([string]::IsNullOrWhiteSpace($ouName)) {
-        Invoke-Pause-OnError -Message "OU name cannot be empty."
-        return
-    }
+    param(
+        [Parameter(Mandatory)] $DomainCtx,
+        [Parameter(Mandatory)][ValidateSet('Csv', 'Generate')][string]$CreationMode
+    )
 
     try {
-        $ouObj = Invoke-Ensure-TargetOU -OuName $ouName -DomainDN $DomainCtx.DistinguishedName -Server $DomainCtx.Server
+        $ouObj = Select-TargetOU -DomainCtx $DomainCtx -AllowCreate
     }
     catch {
-        Invoke-Pause-OnError -Message "Failed to verify or create OU '$ouName': $($_.Exception.Message)"
+        Invoke-Pause-OnError -Message "Failed to select or create the target OU: $($_.Exception.Message)"
         return
     }
+    if ($null -eq $ouObj) {
+        return
+    }
+    $ouName = $ouObj.Name
 
-    $mustChangeInput = Read-Host "User must change password at next logon? [y/N]"
-    $mustChange      = $mustChangeInput -match '^(Y|Yes)$'
+    $mustChangeChoice = Select-GridChoice -Title 'Require password change at next logon?' -Items @('Yes', 'No')
+    if ($null -eq $mustChangeChoice) {
+        return
+    }
+    $mustChange = $mustChangeChoice -eq 'Yes'
     $neverExpires    = $false
 
-    $csvPathInput = (Read-Host 'Enter full CSV path (columns: Username,Password,LogonScript,OU; optional FirstName and LastName) or leave blank for auto-generate').Trim('"').Trim()
-
-    if (-not [string]::IsNullOrWhiteSpace($csvPathInput)) {
+    if ($CreationMode -eq 'Csv') {
+        $csvPathInput = (Read-Host 'Enter full CSV path (columns: Username,Password,LogonScript,OU; optional FirstName and LastName)').Trim('"').Trim()
+        if ([string]::IsNullOrWhiteSpace($csvPathInput)) {
+            Invoke-PauseOnError -Message "CSV path cannot be empty."
+            return
+        }
         try {
             $rows = @(Import-UserCsvRows -Path $csvPathInput)
         }
@@ -533,46 +654,44 @@ function Invoke-ListUsersWorkflow {
     param([Parameter(Mandatory)] $DomainCtx)
 
     Write-Host "`n--- List Existing AD Users ---" -ForegroundColor Cyan
-    Write-Host "1. List users in a specific OU"
-    Write-Host "2. Search users across the entire domain (by name/username)"
-    $mode = Read-Host "Choose option [1/2]"
+    $mode = Select-GridChoice -Title 'Choose how to find users' -Items @(
+        'Browse users in an OU or the entire domain'
+        'Search users across the domain'
+    )
+    if ($null -eq $mode) {
+        return
+    }
 
     $props = @('DisplayName', 'UserPrincipalName', 'Enabled', 'ScriptPath', 'PasswordNeverExpires', 'CanonicalName')
     $users = @()
 
-    if ($mode -eq '1') {
-        $ouName = (Read-Host "Enter OU name or distinguished name (leave blank for entire domain)").Trim()
-        if ([string]::IsNullOrWhiteSpace($ouName)) {
+    if ($mode -eq 'Browse users in an OU or the entire domain') {
+        $ouOptions = @(
+            [PSCustomObject]@{
+                Name              = 'Entire domain'
+                Path              = '(all organizational units)'
+                DistinguishedName = $DomainCtx.DistinguishedName
+            }
+        ) + @(Get-TargetOUOptions -DomainCtx $DomainCtx)
+        $ouChoice = Select-GridChoice -Title 'Select an OU to browse' -Items $ouOptions
+        if ($null -eq $ouChoice) {
+            return
+        }
+
+        if ($ouChoice.DistinguishedName -eq $DomainCtx.DistinguishedName) {
             $users = Get-ADUser -Filter * -Server $DomainCtx.Server -Properties $props | Sort-Object SamAccountName
         }
         else {
-            try {
-                $ouObj = Get-TargetOUByName -OuName $ouName -DomainDN $DomainCtx.DistinguishedName -Server $DomainCtx.Server
-            }
-            catch {
-                Invoke-Pause-OnError -Message $_.Exception.Message
-                return
-            }
-            if (-not $ouObj) {
-                Invoke-Pause-OnError -Message "OU '$ouName' not found."
-                return
-            }
-            $users = Get-ADUser -Filter * -SearchBase $ouObj.DistinguishedName -Server $DomainCtx.Server -Properties $props | Sort-Object SamAccountName
+            $users = Get-ADUser -Filter * -SearchBase $ouChoice.DistinguishedName -Server $DomainCtx.Server -Properties $props | Sort-Object SamAccountName
         }
     }
-    elseif ($mode -eq '2') {
+    else {
         $term = (Read-Host "Enter search text (SamAccountName, GivenName, Surname, or DisplayName)").Trim()
         if ([string]::IsNullOrWhiteSpace($term)) {
             Invoke-Pause-OnError -Message "Search text cannot be empty."
             return
         }
-        $escapedTerm = $term.Replace('\', '\5c').Replace('*', '\2a').Replace('(', '\28').Replace(')', '\29').Replace([string][char]0, '\00')
-        $ldapFilter = "(|(sAMAccountName=*$escapedTerm*)(displayName=*$escapedTerm*)(givenName=*$escapedTerm*)(sn=*$escapedTerm*))"
-        $users = Get-ADUser -LDAPFilter $ldapFilter -Server $DomainCtx.Server -Properties $props | Sort-Object SamAccountName
-    }
-    else {
-        Invoke-Pause-OnError -Message "Invalid selection."
-        return
+        $users = Search-TargetUsers -DomainCtx $DomainCtx -Term $term -Properties $props
     }
 
     if (-not $users -or @($users).Count -eq 0) {
@@ -592,17 +711,24 @@ function Invoke-ListUsersWorkflow {
         } },
         @{ Name = 'LogonScript'; Expression = { $_.ScriptPath } },
         Enabled, PasswordNeverExpires, UserPrincipalName
-    $formatted | Format-Table -AutoSize
+    $selectedUsers = @(Select-GridItems -Title 'Users found (select one or more rows to export)' -Items @($formatted))
+    if ($selectedUsers.Count -eq 0) {
+        return
+    }
 
-    $exportCsv = Read-Host "Export this list to a CSV file? [y/N]"
-    if ($exportCsv -match '^(Y|Yes)$') {
+    $exportCsv = Select-GridChoice -Title 'Export the selected users to CSV?' -Items @('Yes', 'No')
+    if ($exportCsv -eq 'Yes') {
         $outFile = (Read-Host "Enter output CSV path (e.g. C:\Temp\ad_users.csv)").Trim('"').Trim()
+        if ([string]::IsNullOrWhiteSpace($outFile)) {
+            Invoke-Pause-OnError -Message "Output CSV path cannot be empty."
+            return
+        }
         try {
-            $exportRows = $formatted | Select-Object Username,
+            $exportRows = $selectedUsers | Select-Object Username,
                 @{ Name = 'Password'; Expression = { '' } },
                 LogonScript, OU, DisplayName, Enabled, PasswordNeverExpires, UserPrincipalName
             $exportRows | Export-Csv -LiteralPath $outFile -NoTypeInformation -Encoding UTF8
-            Write-Host "Exported $(@($formatted).Count) user(s) to '$outFile'." -ForegroundColor Green
+            Write-Host "Exported $($selectedUsers.Count) user(s) to '$outFile'." -ForegroundColor Green
         }
         catch {
             Invoke-Pause-OnError -Message "Failed to export CSV to '$outFile': $($_.Exception.Message)"
@@ -696,20 +822,25 @@ function Invoke-EditUserWorkflow {
     param([Parameter(Mandatory)] $DomainCtx)
 
     Write-Host "`n--- Edit Existing AD User ---" -ForegroundColor Cyan
-    $sam = (Read-Host "Enter the SamAccountName (username) of the user to edit").Trim()
-    if ([string]::IsNullOrWhiteSpace($sam)) {
-        Invoke-Pause-OnError -Message "Username cannot be empty."
+    $term = (Read-Host "Enter search text to find the user (SamAccountName, GivenName, Surname, or DisplayName)").Trim()
+    if ([string]::IsNullOrWhiteSpace($term)) {
+        Invoke-Pause-OnError -Message "Search text cannot be empty."
         return
     }
 
-    $user = Get-ADUser -Identity $sam -Server $DomainCtx.Server -Properties DisplayName, GivenName, Surname, ScriptPath, Enabled, PasswordNeverExpires, UserPrincipalName -ErrorAction SilentlyContinue
-    if (-not $user) {
-        Invoke-Pause-OnError -Message "User '$sam' was not found in Active Directory."
+    $users = @(Search-TargetUsers -DomainCtx $DomainCtx -Term $term -Properties @('DisplayName', 'GivenName', 'Surname', 'ScriptPath', 'Enabled', 'PasswordNeverExpires', 'UserPrincipalName'))
+    if ($users.Count -eq 0) {
+        Write-Host "No matching users found." -ForegroundColor Yellow
+        return
+    }
+
+    $user = Select-GridChoice -Title 'Select the user to edit' -Items $users
+    if ($null -eq $user) {
         return
     }
 
     Write-Host "`nCurrent settings for '$($user.SamAccountName)':" -ForegroundColor Yellow
-    [PSCustomObject]@{
+    $currentSettings = [PSCustomObject]@{
         SamAccountName       = $user.SamAccountName
         DisplayName          = $user.DisplayName
         GivenName            = $user.GivenName
@@ -717,15 +848,30 @@ function Invoke-EditUserWorkflow {
         Enabled              = $user.Enabled
         ScriptPath           = $user.ScriptPath
         PasswordNeverExpires = $user.PasswordNeverExpires
-    } | Format-List
+    }
+    $null = $currentSettings | Out-GridView -Title "Current settings for $($user.SamAccountName)"
 
     Write-Host "Leave any prompt blank to keep its current value."
     $newDisplay = Read-Host "New Display Name [current: $($user.DisplayName)]"
     $newGiven   = Read-Host "New First Name [current: $($user.GivenName)]"
     $newSurname = Read-Host "New Last Name [current: $($user.Surname)]"
     $newScript  = Read-Host "New Logon Script (enter 'CLEAR' to remove) [current: $($user.ScriptPath)]"
-    $newEnabled = Read-Host "Account status - Enable (E), Disable (D), or Keep [E/D/blank]"
-    $newPwdOpt  = Read-Host "Password flag - Force change next logon (C), Never expires (N), or Keep [C/N/blank]"
+    $newEnabled = Select-GridChoice -Title 'Choose account status' -Items @(
+        'Keep current status'
+        'Enable account'
+        'Disable account'
+    )
+    if ($null -eq $newEnabled) {
+        return
+    }
+    $newPwdOpt = Select-GridChoice -Title 'Choose password settings' -Items @(
+        'Keep current password settings'
+        'Require password change at next logon'
+        'Password never expires'
+    )
+    if ($null -eq $newPwdOpt) {
+        return
+    }
     $newPwd     = Read-Host "Reset password to new value (leave blank to keep current password)"
 
     try {
@@ -746,18 +892,18 @@ function Invoke-EditUserWorkflow {
             $userAttributes['ScriptPath'] = $newScript.Trim()
         }
 
-        if ($newEnabled -match '^(E|Enable)$') {
+        if ($newEnabled -eq 'Enable account') {
             $userAttributes['Enabled'] = $true
         }
-        elseif ($newEnabled -match '^(D|Disable)$') {
+        elseif ($newEnabled -eq 'Disable account') {
             $userAttributes['Enabled'] = $false
         }
 
-        if ($newPwdOpt -match '^(C|Change)$') {
+        if ($newPwdOpt -eq 'Require password change at next logon') {
             $userAttributes['PasswordNeverExpires'] = $false
             $userAttributes['ChangePasswordAtLogon'] = $true
         }
-        elseif ($newPwdOpt -match '^(N|Never)$') {
+        elseif ($newPwdOpt -eq 'Password never expires') {
             $userAttributes['PasswordNeverExpires'] = $true
             $userAttributes['ChangePasswordAtLogon'] = $false
         }
@@ -771,6 +917,29 @@ function Invoke-EditUserWorkflow {
     }
 }
 
+function Invoke-ManageUsersWorkflow {
+    param([Parameter(Mandatory)] $DomainCtx)
+
+    $action = Select-GridChoice -Title 'Manage users' -Items @(
+        'Add users from CSV'
+        'Add users automatically'
+        'Edit users from CSV'
+        'Edit one user'
+        'Back to main menu'
+    )
+
+    if ($null -eq $action) {
+        return
+    }
+
+    switch ($action) {
+        'Add users from CSV'    { Invoke-CreateUsersWorkflow -DomainCtx $DomainCtx -CreationMode Csv }
+        'Add users automatically' { Invoke-CreateUsersWorkflow -DomainCtx $DomainCtx -CreationMode Generate }
+        'Edit users from CSV'   { Invoke-EditUsersFromCsvWorkflow -DomainCtx $DomainCtx }
+        'Edit one user'         { Invoke-EditUserWorkflow -DomainCtx $DomainCtx }
+    }
+}
+
 # --- Main Loop ---
 $domainCtx = Get-TargetDomainContext
 
@@ -778,25 +947,28 @@ while ($true) {
     Write-Host "`n==========================================" -ForegroundColor Cyan
     Write-Host " AD DS User Management ($($domainCtx.DnsRoot))" -ForegroundColor Cyan
     Write-Host "==========================================" -ForegroundColor Cyan
-    Write-Host "1. Create Users (Auto-generate or CSV)"
-    Write-Host "2. List and Export Existing Users (by OU or Search)"
-    Write-Host "3. Edit an Existing User (Interactive)"
-    Write-Host "4. Edit Users from CSV"
-    Write-Host "5. Export CSV Model / Template"
-    Write-Host "6. Switch Target Domain"
-    Write-Host "7. Exit"
-    $choice = (Read-Host "Select an option [1-7]").Trim()
+    $choice = Select-GridChoice -Title "AD DS User Management ($($domainCtx.DnsRoot))" -Items @(
+        'Manage Users (Add / Edit)'
+        'List and Export Existing Users'
+        'Export CSV Model / Template'
+        'Switch Target Domain'
+        'Exit'
+    )
 
-    switch ($choice) {
-        '1' { Invoke-CreateUsersWorkflow -DomainCtx $domainCtx }
-        '2' { Invoke-ListUsersWorkflow -DomainCtx $domainCtx }
-        '3' { Invoke-EditUserWorkflow -DomainCtx $domainCtx }
-        '4' { Invoke-EditUsersFromCsvWorkflow -DomainCtx $domainCtx }
-        '5' { Invoke-ExportCsvTemplateWorkflow }
-        '6' { $domainCtx = Get-TargetDomainContext }
-        '7' { Write-Host "Exiting."; break }
-        default { Invoke-Pause-OnError -Message "Please enter a number between 1 and 7." }
+    if ($null -eq $choice -or $choice -eq 'Exit') {
+        Write-Host "Exiting."
+        break
     }
 
-    if ($choice -eq '7') { break }
+    switch ($choice) {
+        'Manage Users (Add / Edit)' { Invoke-ManageUsersWorkflow -DomainCtx $domainCtx }
+        'List and Export Existing Users' { Invoke-ListUsersWorkflow -DomainCtx $domainCtx }
+        'Export CSV Model / Template' { Invoke-ExportCsvTemplateWorkflow }
+        'Switch Target Domain' {
+            $newDomainCtx = Get-TargetDomainContext -CurrentContext $domainCtx
+            if ($newDomainCtx) {
+                $domainCtx = $newDomainCtx
+            }
+        }
+    }
 }
