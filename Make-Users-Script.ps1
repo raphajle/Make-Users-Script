@@ -2,15 +2,13 @@
 .SYNOPSIS
     Interactive Active Directory user manager for CSV and manual user workflows.
 .DESCRIPTION
-    Uses the ActiveDirectory module and Out-GridView selectors to add users from
-    CSV or automatic username generation, edit one user interactively or many
-    users from CSV, list and export users, generate an add/edit CSV template,
-    and switch the target domain. Text values such as names, passwords, search
-    terms, and paths are entered at prompts; menus and record selection use
-    graphical selectors.
+    Uses the ActiveDirectory module to add users from CSV or automatic username
+    generation, edit one user interactively or many users from CSV, list and
+    export users, generate an add/edit CSV template, and switch the target
+    domain. Menus and record selection use numbered terminal prompts.
 
-    Requires Windows PowerShell with the ActiveDirectory module and Out-GridView
-    available, plus an elevated account authorized to manage the target domain.
+    Requires Windows PowerShell with the ActiveDirectory module and an elevated
+    account authorized to manage the target domain.
 
     Add CSV columns: Username and Password are required. LogonScript and OU are
     optional; FirstName and LastName are optional. LogonScript accepts .bat/.cmd.
@@ -76,31 +74,106 @@ catch {
     Invoke-Pause-OnError -Message "Failed to load the ActiveDirectory module: $($_.Exception.Message)" -ExitAfterPause -ExitCode 1
 }
 
-if (-not (Get-Command Out-GridView -ErrorAction SilentlyContinue)) {
-    Invoke-Pause-OnError -Message "Out-GridView is required. Run this script in Windows PowerShell with the graphical tools available." -ExitAfterPause -ExitCode 1
-}
-
-function Select-GridChoice {
+function Format-TerminalChoiceLabel {
     param(
-        [Parameter(Mandatory)][string]$Title,
-        [Parameter(Mandatory)][object[]]$Items
+        [Parameter(Mandatory)][object]$Item,
+        [string[]]$DisplayProperties = @()
     )
 
-    $selection = @($Items | Out-GridView -Title $Title -OutputMode Single)
-    if ($selection.Count -eq 0) {
-        return $null
+    if ($Item -is [string]) {
+        return $Item
     }
 
-    return $selection[0]
+    $labels = @(
+        foreach ($propertyName in $DisplayProperties) {
+            $property = $Item.PSObject.Properties[$propertyName]
+            if ($null -ne $property) {
+                "$propertyName=$($property.Value)"
+            }
+        }
+    )
+    if ($labels.Count -gt 0) {
+        return ($labels -join ' | ')
+    }
+
+    return [string]$Item
 }
 
-function Select-GridItems {
+function Select-TerminalChoice {
     param(
         [Parameter(Mandatory)][string]$Title,
-        [Parameter(Mandatory)][object[]]$Items
+        [Parameter(Mandatory)][object[]]$Items,
+        [string[]]$DisplayProperties = @()
     )
 
-    return @($Items | Out-GridView -Title $Title -OutputMode Multiple)
+    if ($Items.Count -eq 0) {
+        throw "Cannot select an item because '$Title' has no options."
+    }
+
+    Write-Host "`n$Title" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $label = Format-TerminalChoiceLabel -Item $Items[$i] -DisplayProperties $DisplayProperties
+        Write-Host ("{0}. {1}" -f ($i + 1), $label)
+    }
+
+    while ($true) {
+        $answer = (Read-Host 'Enter an option number (0 or Enter to cancel)').Trim()
+        if ([string]::IsNullOrWhiteSpace($answer) -or $answer -eq '0') {
+            return $null
+        }
+
+        [int]$selection = 0
+        if (-not [int]::TryParse($answer, [ref]$selection) -or $selection -lt 1 -or $selection -gt $Items.Count) {
+            Write-Warning "Enter a number from 1 to $($Items.Count), or 0 to cancel."
+            continue
+        }
+
+        return $Items[$selection - 1]
+    }
+}
+
+function Select-TerminalItems {
+    param(
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)][object[]]$Items,
+        [string[]]$DisplayProperties = @()
+    )
+
+    if ($Items.Count -eq 0) {
+        return @()
+    }
+
+    Write-Host "`n$Title" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $label = Format-TerminalChoiceLabel -Item $Items[$i] -DisplayProperties $DisplayProperties
+        Write-Host ("{0}. {1}" -f ($i + 1), $label)
+    }
+
+    while ($true) {
+        $answer = (Read-Host 'Enter one or more numbers separated by commas (0 or Enter to cancel)').Trim()
+        if ([string]::IsNullOrWhiteSpace($answer) -or $answer -eq '0') {
+            return @()
+        }
+
+        $selectionNumbers = New-Object 'System.Collections.Generic.List[int]'
+        $validSelection = $true
+        foreach ($part in ($answer -split ',')) {
+            [int]$selection = 0
+            $value = $part.Trim()
+            if (-not [int]::TryParse($value, [ref]$selection) -or $selection -lt 1 -or $selection -gt $Items.Count) {
+                Write-Warning "Enter numbers from 1 to $($Items.Count), separated by commas, or 0 to cancel."
+                $validSelection = $false
+                break
+            }
+            if (-not $selectionNumbers.Contains($selection)) {
+                $selectionNumbers.Add($selection)
+            }
+        }
+
+        if ($validSelection) {
+            return @($selectionNumbers | ForEach-Object { $Items[$_ - 1] })
+        }
+    }
 }
 
 # Detect a domain when possible; cancelling the selector keeps the current target.
@@ -124,7 +197,7 @@ function Get-TargetDomainContext {
     if ($detectedContext) {
         $useDetectedOption = "Use detected domain ($($detectedContext.DnsRoot))"
         $domainOptions = @($useDetectedOption, 'Enter a different domain')
-        $domainChoice = Select-GridChoice -Title 'Select the target domain' -Items $domainOptions
+        $domainChoice = Select-TerminalChoice -Title 'Select the target domain' -Items $domainOptions
 
         if ($null -eq $domainChoice) {
             if ($CurrentContext) { return $CurrentContext }
@@ -262,7 +335,7 @@ function Select-TargetOU {
         }
     }
 
-    $selection = Select-GridChoice -Title 'Select a target OU' -Items $options
+    $selection = Select-TerminalChoice -Title 'Select a target OU' -Items $options -DisplayProperties @('Name', 'Path')
     if ($null -eq $selection) {
         return $null
     }
@@ -306,7 +379,7 @@ function Test-LogonScriptName {
 }
 
 function Get-LogonScriptChoice {
-    $openNetlogon = Select-GridChoice -Title "Open \\$env:COMPUTERNAME\netlogon?" -Items @('Yes', 'No')
+    $openNetlogon = Select-TerminalChoice -Title "Open \\$env:COMPUTERNAME\netlogon?" -Items @('Yes', 'No')
     if ($openNetlogon -eq 'Yes') {
         $netlogonPath = "\\$env:COMPUTERNAME\netlogon"
         if (Test-Path $netlogonPath) {
@@ -503,7 +576,7 @@ function Invoke-ExportCsvTemplateWorkflow {
         Write-Host "CSV model created at '$outPath'." -ForegroundColor Green
         Write-Host "Columns: Username, Password, LogonScript, OU, FirstName, LastName. For editing, Username identifies the existing account; blank values keep its current settings and LogonScript can be set to CLEAR." -ForegroundColor Yellow
 
-        $openFile = Select-GridChoice -Title 'Open the CSV template now?' -Items @('Yes', 'No')
+        $openFile = Select-TerminalChoice -Title 'Open the CSV template now?' -Items @('Yes', 'No')
         if ($openFile -eq 'Yes') {
             Start-Process -FilePath $outPath
         }
@@ -531,7 +604,7 @@ function Invoke-CreateUsersWorkflow {
     }
     $ouName = $ouObj.Name
 
-    $mustChangeChoice = Select-GridChoice -Title 'Require password change at next logon?' -Items @('Yes', 'No')
+    $mustChangeChoice = Select-TerminalChoice -Title 'Require password change at next logon?' -Items @('Yes', 'No')
     if ($null -eq $mustChangeChoice) {
         return
     }
@@ -654,7 +727,7 @@ function Invoke-ListUsersWorkflow {
     param([Parameter(Mandatory)] $DomainCtx)
 
     Write-Host "`n--- List Existing AD Users ---" -ForegroundColor Cyan
-    $mode = Select-GridChoice -Title 'Choose how to find users' -Items @(
+    $mode = Select-TerminalChoice -Title 'Choose how to find users' -Items @(
         'Browse users in an OU or the entire domain'
         'Search users across the domain'
     )
@@ -673,7 +746,7 @@ function Invoke-ListUsersWorkflow {
                 DistinguishedName = $DomainCtx.DistinguishedName
             }
         ) + @(Get-TargetOUOptions -DomainCtx $DomainCtx)
-        $ouChoice = Select-GridChoice -Title 'Select an OU to browse' -Items $ouOptions
+        $ouChoice = Select-TerminalChoice -Title 'Select an OU to browse' -Items $ouOptions -DisplayProperties @('Name', 'Path')
         if ($null -eq $ouChoice) {
             return
         }
@@ -711,12 +784,12 @@ function Invoke-ListUsersWorkflow {
         } },
         @{ Name = 'LogonScript'; Expression = { $_.ScriptPath } },
         Enabled, PasswordNeverExpires, UserPrincipalName
-    $selectedUsers = @(Select-GridItems -Title 'Users found (select one or more rows to export)' -Items @($formatted))
+    $selectedUsers = @(Select-TerminalItems -Title 'Users found (select one or more rows to export)' -Items @($formatted) -DisplayProperties @('Username', 'DisplayName', 'OU', 'Enabled'))
     if ($selectedUsers.Count -eq 0) {
         return
     }
 
-    $exportCsv = Select-GridChoice -Title 'Export the selected users to CSV?' -Items @('Yes', 'No')
+    $exportCsv = Select-TerminalChoice -Title 'Export the selected users to CSV?' -Items @('Yes', 'No')
     if ($exportCsv -eq 'Yes') {
         $outFile = (Read-Host "Enter output CSV path (e.g. C:\Temp\ad_users.csv)").Trim('"').Trim()
         if ([string]::IsNullOrWhiteSpace($outFile)) {
@@ -834,7 +907,7 @@ function Invoke-EditUserWorkflow {
         return
     }
 
-    $user = Select-GridChoice -Title 'Select the user to edit' -Items $users
+    $user = Select-TerminalChoice -Title 'Select the user to edit' -Items $users -DisplayProperties @('SamAccountName', 'DisplayName', 'Enabled', 'ScriptPath')
     if ($null -eq $user) {
         return
     }
@@ -849,14 +922,14 @@ function Invoke-EditUserWorkflow {
         ScriptPath           = $user.ScriptPath
         PasswordNeverExpires = $user.PasswordNeverExpires
     }
-    $null = $currentSettings | Out-GridView -Title "Current settings for $($user.SamAccountName)"
+    $currentSettings | Format-List | Out-Host
 
     Write-Host "Leave any prompt blank to keep its current value."
     $newDisplay = Read-Host "New Display Name [current: $($user.DisplayName)]"
     $newGiven   = Read-Host "New First Name [current: $($user.GivenName)]"
     $newSurname = Read-Host "New Last Name [current: $($user.Surname)]"
     $newScript  = Read-Host "New Logon Script (enter 'CLEAR' to remove) [current: $($user.ScriptPath)]"
-    $newEnabled = Select-GridChoice -Title 'Choose account status' -Items @(
+    $newEnabled = Select-TerminalChoice -Title 'Choose account status' -Items @(
         'Keep current status'
         'Enable account'
         'Disable account'
@@ -864,7 +937,7 @@ function Invoke-EditUserWorkflow {
     if ($null -eq $newEnabled) {
         return
     }
-    $newPwdOpt = Select-GridChoice -Title 'Choose password settings' -Items @(
+    $newPwdOpt = Select-TerminalChoice -Title 'Choose password settings' -Items @(
         'Keep current password settings'
         'Require password change at next logon'
         'Password never expires'
@@ -920,7 +993,7 @@ function Invoke-EditUserWorkflow {
 function Invoke-ManageUsersWorkflow {
     param([Parameter(Mandatory)] $DomainCtx)
 
-    $action = Select-GridChoice -Title 'Manage users' -Items @(
+    $action = Select-TerminalChoice -Title 'Manage users' -Items @(
         'Add users from CSV'
         'Add users automatically'
         'Edit users from CSV'
@@ -947,7 +1020,7 @@ while ($true) {
     Write-Host "`n==========================================" -ForegroundColor Cyan
     Write-Host " AD DS User Management ($($domainCtx.DnsRoot))" -ForegroundColor Cyan
     Write-Host "==========================================" -ForegroundColor Cyan
-    $choice = Select-GridChoice -Title "AD DS User Management ($($domainCtx.DnsRoot))" -Items @(
+    $choice = Select-TerminalChoice -Title "AD DS User Management ($($domainCtx.DnsRoot))" -Items @(
         'Manage Users (Add / Edit)'
         'List and Export Existing Users'
         'Export CSV Model / Template'

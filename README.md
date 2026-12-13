@@ -10,12 +10,10 @@ This repository contains two Windows tools:
 For `Make-Users-Script.ps1`:
 
 - Windows PowerShell with the Active Directory PowerShell module (RSAT / AD DS
-  tools) and `Out-GridView` available.
+  tools).
 - Run PowerShell as Administrator with an account permitted to manage the target users and OUs.
 - Network access to the target Active Directory domain.
-- An interactive Windows desktop session for graphical menus and selectors. The
-  script stops with an error if `Out-GridView` is unavailable; it does not fall
-  back to numbered menus.
+- An interactive PowerShell terminal session for numbered menus and selections.
 
 For `MapUserFolder.cmd`, use Windows Command Prompt and ensure the SMB share is
 reachable with the required share and NTFS permissions.
@@ -23,21 +21,21 @@ reachable with the required share and NTFS permissions.
 ## Active Directory user manager
 
 At startup, the PowerShell script detects the local computer's domain and
-displays a graphical selector to use it or enter another domain. If detection
-fails, enter the domain name and extension at the prompts. Closing the initial
-selector uses the detected domain. **Switch Target Domain** repeats this
-process; closing the selector during a switch keeps the current target domain.
+shows a numbered menu to use it or enter another domain. If detection fails,
+enter the domain name and extension at the prompts. Pressing Enter or selecting
+0 at the initial menu uses the detected domain. **Switch Target Domain** repeats
+this process; cancelling during a switch keeps the current target domain.
 
-The main menu and action menus use `Out-GridView` selection windows. Closing the
-main menu exits the script; closing a submenu cancels that action and returns to
-the main menu. Text values such as paths, names, passwords, and search terms
-remain regular prompts.
+The main menu and action menus are numbered terminal lists. Enter a menu number
+to select it; enter 0 or press Enter to cancel. Cancelling the main menu exits
+the script, while cancelling a submenu returns to the main menu. Text values
+such as paths, names, passwords, and search terms remain regular prompts.
 
 ### Add users
 
 Choose **Manage Users**, then select **Add users from CSV** or **Add users
-automatically**. Select the default target OU from the graphical OU list, or
-choose to create a new OU. CSV rows can choose different OUs.
+automatically**. Select the default target OU from the numbered terminal list,
+or choose to create a new OU. CSV rows can choose different OUs.
 
 #### CSV import format
 
@@ -97,21 +95,21 @@ edits. It includes a blank `Password` column because Active Directory does not
 allow passwords to be exported. Blank fields leave settings unchanged.
 
 From **Manage Users**, choose **Edit one user** to search and select a single
-account in a graphical list. Blank prompts keep the current value. It can change
-display name, first name, last name, and logon script; enable or disable the
-account; set either “must change password at next logon” or “password never
-expires”; and reset the password. Enter `CLEAR` to remove the logon script.
-Logon scripts must end in `.bat` or `.cmd`.
+account in a numbered terminal list. Blank prompts keep the current value. It
+can change display name, first name, last name, and logon script; enable or
+disable the account; set either “must change password at next logon” or
+“password never expires”; and reset the password. Enter `CLEAR` to remove the
+logon script. Logon scripts must end in `.bat` or `.cmd`.
 
 ### List and export users
 
 **List and Export Existing Users** can list users in a selected OU (or the
 entire domain) or search the whole domain by username, given name, surname, or
-display name. OU and user results are shown in graphical selectors. The user
-list supports selecting multiple rows; only selected users are exported to
-UTF-8 CSV. Results include username, display name, OU, logon script, account
-status, password-expiration setting, and UPN. The export includes a blank
-`Password` field for use with the edit workflow.
+display name. OU choices and matching users appear in numbered terminal lists.
+Select multiple users by entering comma-separated numbers (such as `1,3`); only
+selected users are exported to UTF-8 CSV. Results include username, display
+name, OU, logon script, account status, password-expiration setting, and UPN.
+The export includes a blank `Password` field for use with the edit workflow.
 
 ### Main menu
 

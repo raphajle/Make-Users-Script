@@ -142,5 +142,5 @@ exit /b 0
 
 
 :DEBUG
-start "" "%TEMP%\MapUserFolder.log"
+start "%TEMP%\MapUserFolder.log"
 exit /b 0
