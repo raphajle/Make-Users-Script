@@ -13,9 +13,11 @@
 
     CSV columns: Username is required. Password is required for new accounts
     and optional for existing accounts. LogonScript, OU, FirstName, and
-    LastName are optional. LogonScript must end in .bat or .cmd; nonblank values
-    update existing accounts and CLEAR removes an existing logon script. CSV
-    processing does not rename usernames.
+    LastName are optional. LogonScript values must contain .bat or .cmd and may
+    include arguments after the script path. The supplied value is written to
+    the account's script path without parsing arguments or checking the file.
+    Nonblank values update existing accounts; CLEAR removes an existing logon
+    script. CSV processing does not rename usernames.
 
     OU values can be a simple OU name, a relative OU path using slash or
     backslash separators, or an OU distinguished name. Missing simple OU names
@@ -391,7 +393,9 @@ function Test-LogonScriptName {
         return $true
     }
 
-    return $ScriptName -match '\.(bat|cmd)$'
+    # This substring check allows arguments after the extension; it does not
+    # verify the file path or parse the arguments.
+    return $ScriptName -match '\.(bat|cmd)'
 }
 
 function Get-LogonScriptChoice {
@@ -407,14 +411,14 @@ function Get-LogonScriptChoice {
     }
 
     while ($true) {
-        $scriptName = (Read-Host 'Enter logon script filename (.bat/.cmd, or leave blank to skip)').Trim()
+        $scriptName = (Read-Host 'Enter logon script path (.bat/.cmd, optionally followed by arguments; leave blank to skip)').Trim()
         if ([string]::IsNullOrWhiteSpace($scriptName)) {
             return $null
         }
         if (Test-LogonScriptName -ScriptName $scriptName) {
             return $scriptName
         }
-        Invoke-Pause-OnError -Message "Logon script must end with .bat or .cmd (or be left blank)."
+        Invoke-Pause-OnError -Message "Logon script path must include .bat or .cmd (or be left blank)."
     }
 }
 
@@ -779,7 +783,7 @@ function Invoke-CreateOrUpdateUsersFromCsvWorkflow {
                 continue
             }
             if ($changeLogonScript -and -not (Test-LogonScriptName -ScriptName $logonScript -AllowClear)) {
-                $details = "Logon script '$logonScript' must end with .bat or .cmd, or be CLEAR."
+                $details = "Logon script '$logonScript' must include .bat or .cmd, or be CLEAR."
                 Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $username -Status 'Skipped' -Details $details
                 Write-Warning "Skipping '$username': $details"
                 continue
@@ -843,7 +847,7 @@ function Invoke-CreateOrUpdateUsersFromCsvWorkflow {
             continue
         }
         if (-not (Test-LogonScriptName -ScriptName $logonScript)) {
-            $details = "Logon script '$logonScript' must end with .bat or .cmd for a new account."
+            $details = "Logon script '$logonScript' must include .bat or .cmd for a new account."
             Add-CsvWorkflowReportEntry -Report $report -Row $rowNumber -Username $username -Status 'Skipped' -Details $details
             Write-Warning "Skipping new user '$username': $details"
             continue
@@ -1013,7 +1017,7 @@ function Invoke-EditUserWorkflow {
     $newDisplay = Read-Host "New Display Name [current: $($user.DisplayName)]"
     $newGiven   = Read-Host "New First Name [current: $($user.GivenName)]"
     $newSurname = Read-Host "New Last Name [current: $($user.Surname)]"
-    $newScript  = Read-Host "New Logon Script (enter 'CLEAR' to remove) [current: $($user.ScriptPath)]"
+    $newScript  = Read-Host "New Logon Script path (arguments allowed; enter 'CLEAR' to remove) [current: $($user.ScriptPath)]"
     $newEnabled = Select-TerminalChoice -Title 'Choose account status' -Items @(
         'Keep current status'
         'Enable account'
@@ -1034,7 +1038,7 @@ function Invoke-EditUserWorkflow {
 
     try {
         if (-not (Test-LogonScriptName -ScriptName $newScript -AllowClear)) {
-            throw "Logon script must end with .bat or .cmd, be CLEAR, or be left blank."
+            throw "Logon script path must include .bat or .cmd, be CLEAR, or be left blank."
         }
 
         $userAttributes = @{}

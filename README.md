@@ -52,7 +52,11 @@ jlee,ReplaceWithAUniquePassword,,"OU=Sales,DC=example,DC=com",Jamie,Lee
 ```
 
 - Without first and last names, the username is used as the display name.
-- `LogonScript` must end in `.bat` or `.cmd`. It is set per row; blank means no logon script for a new user.
+- `LogonScript` must contain `.bat` or `.cmd` (case-insensitive). The check is
+  a substring check: it does not verify the file path or parse arguments.
+  Values may include a path and trailing command-line arguments; the entire
+  value is stored in the account's script-path field. Blank means no logon
+  script for a new user.
 - `OU` accepts a simple OU name, an existing relative OU path such as `Students/Grade1` (slash or backslash separators), or an existing distinguished name (DN). For a new account, a blank value uses the selected default OU; for an existing account, blank leaves its OU unchanged.
 - A missing simple OU name is created directly under the domain. Hierarchical paths and DNs must already exist. Duplicate simple OU names are ambiguous; use a path or DN to identify the OU.
 - `SamAccountName` is accepted as an alias for `Username`; `Logon_Script` and `ScriptPath` are accepted aliases for `LogonScript`.
@@ -65,10 +69,10 @@ default the display name to the username. For existing accounts, a blank
 password, name, logon script, or OU leaves that value unchanged. Use `CLEAR` in
 `LogonScript` to remove an existing account's logon script. `CLEAR` is not valid
 for a new account. Rows with a missing username, missing new-account password,
-invalid logon script, or unresolved OU are skipped with a warning. Lookup and
-account-operation errors are reported as failed or partial outcomes rather than
-being treated as missing users. The workflow asks whether new accounts must
-change their password at next logon.
+a logon-script value without `.bat` or `.cmd`, or an unresolved OU are skipped
+with a warning. Lookup and account-operation errors are reported as failed or
+partial outcomes rather than being treated as missing users. The workflow asks
+whether new accounts must change their password at next logon.
 
 After import, a terminal report lists each row's outcome and details, then
 shows counts for created, updated, partial, failed, and skipped rows. Existing
@@ -79,9 +83,9 @@ operation fails. Press Enter to return to the menu.
 
 Choose a user count, a username prefix (defaults to the selected OU name), and
 a password entered as a secure prompt. Usernames are numbered with three digits
-(for example, `Students001`). The workflow also prompts for an optional `.bat`
-or `.cmd` logon script and can open the machine's `\\<COMPUTERNAME>\netlogon`
-share in Explorer.
+(for example, `Students001`). The workflow also prompts for an optional
+logon-script path containing `.bat` or `.cmd` (with optional arguments) and can
+open the machine's `\\<COMPUTERNAME>\netlogon` share in Explorer.
 
 #### CSV passwords and templates
 
@@ -100,7 +104,9 @@ account in a numbered terminal list. Blank prompts keep the current value. It
 can change display name, first name, last name, and logon script; enable or
 disable the account; set either “must change password at next logon” or
 “password never expires”; and reset the password. Enter `CLEAR` to remove the
-logon script. Logon scripts must end in `.bat` or `.cmd`.
+logon script. Logon-script values must contain `.bat` or `.cmd`; the user
+manager stores the value but does not check the target file or parse optional
+arguments.
 
 ### List and export users
 
